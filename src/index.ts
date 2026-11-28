@@ -9,6 +9,8 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js';
 import express from 'express';
 import cors from 'cors';
+import { createHash, timingSafeEqual } from 'node:crypto';
+import { mountStreamableHttp } from './streamable-http.js';
 import { BoondAPIClient } from './api/client.js';
 import { applyInputSanitizationToServer } from './utils/input-sanitization.js';
 import { applyRateLimitingToServer, createRateLimiterFromEnv } from './utils/rate-limiter.js';
@@ -74,12 +76,6 @@ import {
  */
 async function main(): Promise<void> {
   try {
-    // Initialize server
-    const server = new McpServer({
-      name: 'boond-mcp',
-      version: '0.1.0',
-    });
-
     // Initialize API client auth from environment
     const apiToken = process.env['BOOND_API_TOKEN'];
     const clientToken = process.env['BOOND_CLIENT_TOKEN'];
@@ -116,10 +112,6 @@ async function main(): Promise<void> {
 
     // Apply API-level request rate limiting for tool calls
     const rateLimiter = createRateLimiterFromEnv(process.env);
-    applyRateLimitingToServer(server, rateLimiter);
-    applyInputSanitizationToServer(server);
-    applyToolRegistry(server); // Capture tools for HTTP stateless access
-
     if (rateLimiter.getConfig().enabled) {
       const config = rateLimiter.getConfig();
       console.error(
@@ -127,72 +119,78 @@ async function main(): Promise<void> {
       );
     }
 
-    // Register all tools
-    // HR Domain
-    registerCandidateTools(server, apiClient);
-    registerContractTools(server, apiClient);
-    registerResourceTools(server, apiClient);
-    registerHRContactTools(server, apiClient);
-    registerBulkCreateCandidateTool(server, apiClient);
-    registerBulkUpdateCandidateTool(server, apiClient);
-    registerBulkDeleteCandidateTool(server, apiClient);
-    registerBulkCreateContactTool(server, apiClient);
-    registerBulkUpdateContactTool(server, apiClient);
-    registerBulkDeleteContactTool(server, apiClient);
-    registerBulkCreateResourceTool(server, apiClient);
-    registerBulkUpdateResourceTool(server, apiClient);
-    registerBulkDeleteResourceTool(server, apiClient);
+    const createServer = (legacyRegistry = false) => {
+      const server = new McpServer({ name: 'boond-mcp', version: '0.1.0' });
+      applyRateLimitingToServer(server, rateLimiter);
+      applyInputSanitizationToServer(server);
+      if (legacyRegistry) applyToolRegistry(server);
+      // Register all tools
+      // HR Domain
+      registerCandidateTools(server, apiClient);
+      registerContractTools(server, apiClient);
+      registerResourceTools(server, apiClient);
+      registerHRContactTools(server, apiClient);
+      registerBulkCreateCandidateTool(server, apiClient);
+      registerBulkUpdateCandidateTool(server, apiClient);
+      registerBulkDeleteCandidateTool(server, apiClient);
+      registerBulkCreateContactTool(server, apiClient);
+      registerBulkUpdateContactTool(server, apiClient);
+      registerBulkDeleteContactTool(server, apiClient);
+      registerBulkCreateResourceTool(server, apiClient);
+      registerBulkUpdateResourceTool(server, apiClient);
+      registerBulkDeleteResourceTool(server, apiClient);
 
-    // CRM Domain
-    registerBulkCreateCompanyTool(server, apiClient);
-    registerBulkUpdateCompanyTool(server, apiClient);
-    registerBulkDeleteCompanyTool(server, apiClient);
-    registerCompanyTools(server, apiClient);
-    registerQuotationTools(server, apiClient);
-    registerOpportunityTools(server, apiClient);
+      // CRM Domain
+      registerBulkCreateCompanyTool(server, apiClient);
+      registerBulkUpdateCompanyTool(server, apiClient);
+      registerBulkDeleteCompanyTool(server, apiClient);
+      registerCompanyTools(server, apiClient);
+      registerQuotationTools(server, apiClient);
+      registerOpportunityTools(server, apiClient);
 
-    // Finance Domain
-    registerInvoiceTools(server, apiClient);
-    registerPurchaseTools(server, apiClient);
-    registerOrderTools(server, apiClient);
-    registerBankingTools(server, apiClient);
+      // Finance Domain
+      registerInvoiceTools(server, apiClient);
+      registerPurchaseTools(server, apiClient);
+      registerOrderTools(server, apiClient);
+      registerBankingTools(server, apiClient);
 
-    // Projects Domain
-    registerProjectTools(server, apiClient);
-    registerDeliveryTools(server, apiClient);
-    registerActionTools(server, apiClient);
+      // Projects Domain
+      registerProjectTools(server, apiClient);
+      registerDeliveryTools(server, apiClient);
+      registerActionTools(server, apiClient);
 
-    // Time Domain
-    registerTimeReportTools(server, apiClient);
-    registerAbsenceTools(server, apiClient);
-    registerExpenseTools(server, apiClient);
+      // Time Domain
+      registerTimeReportTools(server, apiClient);
+      registerAbsenceTools(server, apiClient);
+      registerExpenseTools(server, apiClient);
 
-    // Admin Domain
-    registerAgencyTools(server, apiClient);
-    registerAccountTools(server, apiClient);
-    registerBusinessUnitTools(server, apiClient);
+      // Admin Domain
+      registerAgencyTools(server, apiClient);
+      registerAccountTools(server, apiClient);
+      registerBusinessUnitTools(server, apiClient);
 
-    // Documents Domain
-    registerDocumentTools(server, apiClient);
+      // Documents Domain
+      registerDocumentTools(server, apiClient);
 
-    // System Domain
-    registerAppTools(server, apiClient);
-    registerSettingTools(server, apiClient);
-    registerAlertTools(server, apiClient);
-    registerDictionaryTools(server, apiClient);
-    registerFlagTools(server, apiClient);
-    registerPerimeterTools(server, apiClient);
-    registerCurrentUserTools(server, apiClient);
-    registerFullTextSearchTool(server, apiClient);
-    registerFacetedSearchTool(server, apiClient);
-    registerDateRangeSearchTool(server, apiClient);
-    registerAdvancedSearchTool(server, apiClient);
-    registerCapabilitiesProbeTool(server, apiClient);
+      // System Domain
+      registerAppTools(server, apiClient);
+      registerSettingTools(server, apiClient);
+      registerAlertTools(server, apiClient);
+      registerDictionaryTools(server, apiClient);
+      registerFlagTools(server, apiClient);
+      registerPerimeterTools(server, apiClient);
+      registerCurrentUserTools(server, apiClient);
+      registerFullTextSearchTool(server, apiClient);
+      registerFacetedSearchTool(server, apiClient);
+      registerDateRangeSearchTool(server, apiClient);
+      registerAdvancedSearchTool(server, apiClient);
+      registerCapabilitiesProbeTool(server, apiClient);
+      return server;
+    };
 
-    // Choose transport based on TRANSPORT_TYPE environment variable
     const transportType = process.env['TRANSPORT_TYPE'] || 'stdio';
 
-    if (transportType === 'http') {
+    if (transportType === 'http' || transportType === 'streamable-http') {
       const mcpApiKey = process.env['MCP_API_KEY'];
       if (!mcpApiKey) {
         console.error(
@@ -205,25 +203,20 @@ async function main(): Promise<void> {
       const app = express();
       const port = parseInt(process.env['PORT'] || '3000', 10);
 
-      // Apply CORS middleware
-      app.use(cors());
-      app.use(express.json());
-
-      // Protect MCP endpoints with API key authentication
-      app.use((req, res, next) => {
-        if (req.path === '/health') {
-          next();
-          return;
-        }
-
-        const apiKey = req.header('x-api-key');
-        if (!apiKey || apiKey !== mcpApiKey) {
+      const keyDigest = createHash('sha256').update(mcpApiKey).digest();
+      const authorize: express.RequestHandler = (req, res, next) => {
+        const key = req.header('x-api-key');
+        if (!key || !timingSafeEqual(keyDigest, createHash('sha256').update(key).digest())) {
           res.status(401).json({ error: 'Unauthorized' });
           return;
         }
-
         next();
-      });
+      };
+      const origins = (process.env['MCP_ALLOWED_ORIGINS'] ?? '')
+        .split(',')
+        .map(origin => origin.trim())
+        .filter(Boolean);
+      mountStreamableHttp(app, createServer, authorize, origins, () => apiClient.getCurrentUser());
 
       // Health check endpoint
       app.get('/health', (_req, res) => {
@@ -233,129 +226,124 @@ async function main(): Promise<void> {
         });
       });
 
-      // Store transports by session ID for bidirectional communication
-      const transports = new Map<string, SSEServerTransport>();
+      if (transportType === 'http') {
+        const server = createServer(true);
+        app.use('/mcp', cors(), authorize, express.json());
+        // Store transports by session ID for bidirectional communication
+        const transports = new Map<string, SSEServerTransport>();
 
-      // MCP SSE endpoint
-      app.get('/mcp', async (_req, res) => {
-        const transport = new SSEServerTransport('/mcp', res);
-        const sessionId = transport['sessionId'];
-        transports.set(sessionId, transport);
+        // MCP SSE endpoint
+        app.get('/mcp', async (_req, res) => {
+          const transport = new SSEServerTransport('/mcp', res);
+          const sessionId = transport['sessionId'];
+          transports.set(sessionId, transport);
 
-        res.on('close', () => {
-          transports.delete(sessionId);
+          res.on('close', () => {
+            transports.delete(sessionId);
+          });
+
+          await server.connect(transport);
         });
 
-        await server.connect(transport);
-      });
+        // Handle POST messages for bidirectional MCP
+        app.post('/mcp', async (req, res) => {
+          const sessionId = req.query['sessionId'] as string | undefined;
 
-      // Handle POST messages for bidirectional MCP
-      app.post('/mcp', async (req, res) => {
-        const sessionId = req.query['sessionId'] as string | undefined;
-
-        if (!sessionId) {
-          res.status(400).json({ error: 'Missing sessionId parameter' });
-          return;
-        }
-
-        const transport = transports.get(sessionId);
-        if (!transport) {
-          res.status(404).json({ error: 'Session not found' });
-          return;
-        }
-
-        try {
-          await transport.handlePostMessage(req, res, req.body);
-        } catch (error) {
-          console.error('Error handling POST message:', error);
-          res.status(500).json({ error: 'Internal server error' });
-        }
-      });
-
-      // Stateless HTTP endpoint for simple POST/response (no SSE required)
-      // This allows clients like OpenCode to use simple HTTP requests without maintaining SSE connections
-      app.post('/mcp/http', async (req, res) => {
-        try {
-          const { jsonrpc, id, method, params } = req.body;
-
-          // Validate JSON-RPC request
-          if (jsonrpc !== '2.0') {
-            res.status(400).json({
-              jsonrpc: '2.0',
-              id: id || null,
-              error: { code: -32600, message: 'Invalid Request: jsonrpc must be "2.0"' },
-            });
+          if (!sessionId) {
+            res.status(400).json({ error: 'Missing sessionId parameter' });
             return;
           }
 
-          // Handle tools/list
-          if (method === 'tools/list') {
-            const tools = getRegisteredTools().map(handler => ({
-              name: handler.name,
-              description: handler.description,
-              inputSchema: handler.inputSchema,
-            }));
-            res.json({ jsonrpc: '2.0', id, result: { tools } });
+          const transport = transports.get(sessionId);
+          if (!transport) {
+            res.status(404).json({ error: 'Session not found' });
             return;
           }
 
-          // Handle tools/call
-          if (method === 'tools/call') {
-            const { name, arguments: args } = params || {};
-            if (!name) {
+          try {
+            await transport.handlePostMessage(req, res, req.body);
+          } catch (error) {
+            console.error('Error handling POST message:', error);
+            res.status(500).json({ error: 'Internal server error' });
+          }
+        });
+
+        // Stateless HTTP endpoint for simple POST/response (no SSE required)
+        // This allows clients like OpenCode to use simple HTTP requests without maintaining SSE connections
+        app.post('/mcp/http', async (req, res) => {
+          try {
+            const { jsonrpc, id, method, params } = req.body;
+
+            // Validate JSON-RPC request
+            if (jsonrpc !== '2.0') {
               res.status(400).json({
                 jsonrpc: '2.0',
-                id,
-                error: { code: -32602, message: 'Invalid params: tool name required' },
+                id: id || null,
+                error: { code: -32600, message: 'Invalid Request: jsonrpc must be "2.0"' },
               });
               return;
             }
 
-            try {
-              // Call the tool directly using the registry
-              const result = await callTool(name, args || {});
-              res.json({ jsonrpc: '2.0', id, result });
-            } catch (error) {
-              const errorMessage = error instanceof Error ? error.message : String(error);
-              res.json({
-                jsonrpc: '2.0',
-                id,
-                error: { code: -32603, message: `Tool execution error: ${errorMessage}` },
-              });
+            // Handle tools/list
+            if (method === 'tools/list') {
+              const tools = getRegisteredTools().map(handler => ({
+                name: handler.name,
+                description: handler.description,
+                inputSchema: handler.inputSchema,
+              }));
+              res.json({ jsonrpc: '2.0', id, result: { tools } });
+              return;
             }
-            return;
-          }
 
-          // Unknown method
-          res.status(400).json({
-            jsonrpc: '2.0',
-            id,
-            error: { code: -32601, message: `Method not found: ${method}` },
-          });
-        } catch (error) {
-          console.error('Error handling HTTP request:', error);
-          res.status(500).json({
-            jsonrpc: '2.0',
-            id: null,
-            error: { code: -32603, message: 'Internal server error' },
-          });
-        }
-      });
+            // Handle tools/call
+            if (method === 'tools/call') {
+              const { name, arguments: args } = params || {};
+              if (!name) {
+                res.status(400).json({
+                  jsonrpc: '2.0',
+                  id,
+                  error: { code: -32602, message: 'Invalid params: tool name required' },
+                });
+                return;
+              }
+
+              try {
+                // Call the tool directly using the registry
+                const result = await callTool(name, args || {});
+                res.json({ jsonrpc: '2.0', id, result });
+              } catch (error) {
+                const errorMessage = error instanceof Error ? error.message : String(error);
+                res.json({
+                  jsonrpc: '2.0',
+                  id,
+                  error: { code: -32603, message: `Tool execution error: ${errorMessage}` },
+                });
+              }
+              return;
+            }
+
+            // Unknown method
+            res.status(400).json({
+              jsonrpc: '2.0',
+              id,
+              error: { code: -32601, message: `Method not found: ${method}` },
+            });
+          } catch (error) {
+            console.error('Error handling HTTP request:', error);
+            res.status(500).json({
+              jsonrpc: '2.0',
+              id: null,
+              error: { code: -32603, message: 'Internal server error' },
+            });
+          }
+        });
+      }
 
       // Start HTTP server
       const httpServer = app.listen(port, () => {
-        console.error(`BoondManager MCP Server running on HTTP at http://localhost:${port}`);
-        console.error(
-          'HTTP endpoint: POST http://localhost:' +
-            port +
-            '/mcp/http (stateless, no session required)'
-        );
-        console.error(
-          'SSE endpoint: GET http://localhost:' + port + '/mcp (requires session management)'
-        );
-        console.error('Health check: GET http://localhost:' + port + '/health');
-        console.error('SSE endpoint: GET http://localhost:' + port + '/mcp');
-        console.error('Health check: GET http://localhost:' + port + '/health');
+        console.error(`Boond MCP listening on port ${port}`);
+        console.error('Streamable HTTP: /mcp/stream');
+        console.error('Health check: /health');
       });
 
       // Handle graceful shutdown
@@ -376,6 +364,7 @@ async function main(): Promise<void> {
       });
     } else {
       // Stdio Transport (default)
+      const server = createServer();
       const transport = new StdioServerTransport();
       await server.connect(transport);
 

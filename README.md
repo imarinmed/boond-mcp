@@ -58,7 +58,7 @@ npm install -g @imarinmed/boond-mcp
 ```bash
 docker run --rm -p 3000:3000 \
   -e BOOND_API_TOKEN=your_token \
-  -e MCP_API_KEY=your_mcp_api_key_here \
+  -e MCP_API_KEY \
   boond-mcp:1.0.0
 ```
 
@@ -153,7 +153,7 @@ For **Opencode** or other MCP clients that support HTTP/SSE connections to remot
 Add to your shell profile (`~/.zshrc`, `~/.bashrc`, or `~/.bash_profile`):
 
 ```bash
-export BOOND_MCP_URL="https://your-mcp-server-url.com/mcp"
+export BOOND_MCP_URL="https://your-mcp-server-url.com/mcp/stream"
 export BOOND_MCP_API_KEY="<your-api-key>"
 ```
 
@@ -171,7 +171,7 @@ Alternatively, create/edit `~/.opencode/config.json`:
 {
   "mcpServers": {
     "boond-mcp": {
-      "url": "https://your-mcp-server-url.com/mcp",
+      "url": "https://your-mcp-server-url.com/mcp/stream",
       "headers": {
         "x-api-key": "your_mcp_api_key_here"
       }
@@ -184,7 +184,18 @@ Alternatively, create/edit `~/.opencode/config.json`:
 
 ## Transport Modes
 
-The BoondManager MCP server supports three transport modes:
+For hosted deployments, set `TRANSPORT_TYPE=streamable-http` and connect to
+`https://<service>/mcp/stream` using a Streamable HTTP client. Supply the
+`x-api-key` header from the client's secret store. Clients that send an
+`Origin` header must use one of the comma-separated origins in
+`MCP_ALLOWED_ORIGINS`. Native clients can omit that header.
+
+`GET /health` checks the process. An authenticated `GET /health/boond`
+checks the configured Boond identity and returns a status without account data.
+The dedicated Streamable HTTP mode exposes these routes and the standard
+MCP endpoint. The `http` mode includes the legacy routes and the new endpoint.
+
+Other supported transports:
 
 ### 1. Stdio Mode (Default)
 

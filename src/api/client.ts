@@ -563,6 +563,8 @@ export class BoondAPIClient {
         }
       }
 
+      if (method === 'DELETE' && response.status === 204) return undefined as T;
+
       // Parse successful response
       const contentType = response.headers.get('content-type');
       if (!contentType?.includes('application/json')) {
