@@ -42,7 +42,7 @@ export function handleToolError(
       content: [
         {
           type: "text",
-          text: `Validation error: ${formatZodErrors(error.errors)}`,
+          text: `Validation error: ${formatZodErrors(error.issues)}`,
         },
       ],
       isError: true,
@@ -71,7 +71,7 @@ export function handleSearchError(
       content: [
         {
           type: "text",
-          text: `Validation error: ${formatZodErrors(error.errors)}`,
+          text: `Validation error: ${formatZodErrors(error.issues)}`,
         },
       ],
       isError: true,
