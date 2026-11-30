@@ -8,7 +8,8 @@ export function mountStreamableHttp(
   createServer: () => McpServer,
   authorize: express.RequestHandler,
   origins: readonly string[],
-  checkBoond: () => Promise<unknown>
+  checkBoond: () => Promise<unknown>,
+  authorizeStream = authorize
 ): void {
   const checkOrigin: express.RequestHandler = (request, response, next) => {
     const origin = request.header('origin');
@@ -19,7 +20,7 @@ export function mountStreamableHttp(
     next();
   };
 
-  app.use('/mcp/stream', checkOrigin, cors({ origin: [...origins] }), authorize);
+  app.use('/mcp/stream', checkOrigin, cors({ origin: [...origins] }), authorizeStream);
   app.all('/mcp/stream', express.json(), async (request, response) => {
     const server = createServer();
     const transport = new StreamableHTTPServerTransport({ enableJsonResponse: true });

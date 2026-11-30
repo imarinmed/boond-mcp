@@ -190,6 +190,11 @@ For hosted deployments, set `TRANSPORT_TYPE=streamable-http` and connect to
 `Origin` header must use one of the comma-separated origins in
 `MCP_ALLOWED_ORIGINS`. Native clients can omit that header.
 
+For InnoOps-issued credentials, set `MCP_INNOOPS_SIGNING_KEY` to the same
+independent signing secret configured in InnoOps. Signed keys travel in the
+`x-api-key` header and work only on `/mcp/stream` until they expire. The shared
+MCP key continues to authenticate Boond health checks and legacy clients.
+
 `GET /health` checks the process. An authenticated `GET /health/boond`
 checks the configured Boond identity and returns a status without account data.
 The dedicated Streamable HTTP mode exposes these routes and the standard

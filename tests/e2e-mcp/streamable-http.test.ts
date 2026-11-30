@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { createHmac } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { once } from 'node:events';
@@ -8,6 +9,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { afterAll, beforeAll, expect, test } from 'vitest';
 
 const clientKey = 'test-mcp-client-key';
+const signingKey = 'innoops-test-signing-key-for-fixtures';
 const origins = 'https://approved.example';
 let fakeBoond: Server;
 let processHandle: ChildProcess;
@@ -51,7 +53,7 @@ beforeAll(async () => {
   processHandle = spawn(runtime, ['build/index.js'], {
     env: {
       ...process.env, TRANSPORT_TYPE: 'streamable-http', PORT: String(port),
-      MCP_API_KEY: clientKey, MCP_ALLOWED_ORIGINS: origins,
+      MCP_API_KEY: clientKey, MCP_ALLOWED_ORIGINS: origins, MCP_INNOOPS_SIGNING_KEY: signingKey,
       BOOND_API_TOKEN: 'fake-boond-token', BOOND_API_URL: 'http://127.0.0.1:' + boondPort,
       BOOND_CLIENT_TOKEN: '', BOOND_CLIENT_KEY: '', BOOND_USER_TOKEN: '',
     },
@@ -118,4 +120,29 @@ test('checks authenticate, reject unapproved origins, and redact upstream data',
   expect(failed.status).toBe(503);
   expect(await failed.json()).toEqual({ status: 'unavailable' });
   expect((await fetch(origin + '/mcp/http', { method: 'POST', headers })).status).toBe(404);
+});
+
+test('issued InnoOps keys open Streamable HTTP and expire or fail on tampering', async () => {
+  const sign = (expires: number) => {
+    const payload = `innoops_bm1.${expires}.${'a'.repeat(32)}`;
+    return `${payload}.${createHmac('sha256', signingKey).update(payload).digest('base64url')}`;
+  };
+  const now = Math.floor(Date.now() / 1000);
+  const key = sign(now + 300);
+  const client = new Client({ name: 'innoops-key-test', version: '1.0.0' });
+  const transport = new StreamableHTTPClientTransport(new URL(origin + '/mcp/stream'), {
+    requestInit: { headers: { 'x-api-key': key } },
+  });
+  try {
+    await client.connect(transport);
+    expect((await client.listTools()).tools.length).toBeGreaterThanOrEqual(121);
+  } finally {
+    await client.close();
+  }
+  const tampered = (key[0] === 'i' ? 'x' : 'i') + key.slice(1);
+  const invalidSignature = key.slice(0, -2) + (key.at(-2) === 'a' ? 'b' : 'a') + key.at(-1);
+  for (const invalid of [tampered, invalidSignature, sign(now - 1), sign(now + 8 * 86400)]) {
+    expect((await fetch(origin + '/mcp/stream', { headers: { 'x-api-key': invalid } })).status).toBe(401);
+  }
+  expect((await fetch(origin + '/health/boond', { headers: { 'x-api-key': key } })).status).toBe(401);
 });
