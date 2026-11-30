@@ -46,6 +46,8 @@ import type {
 import type {
   SearchParams,
   SearchActions,
+  SearchInvoices,
+  BillingReportInput,
   CreateCandidate,
   UpdateCandidate,
   CreateCompany,
@@ -92,6 +94,14 @@ import type {
   UpdateSetting,
 } from '../types/schemas.js';
 import { classifyError } from '../utils/error-classification.js';
+import {
+  billingIndicators,
+  invoiceReader,
+  type BillingDocument,
+  type InvoiceDocument,
+  type InvoiceEntity,
+  type InvoiceRead,
+} from './invoice-data.js';
 
 type BoondJwtMode = 'normal' | 'god';
 
@@ -1392,21 +1402,171 @@ export class BoondAPIClient {
   /**
    * Search invoices
    */
-  async searchInvoices(params: SearchParams): Promise<SearchResponse<Invoice>> {
-    const query = new URLSearchParams({
-      ...(params.query && { query: params.query }),
-      page: String(params.page),
-      limit: String(Math.min(params.limit, 100)),
-    });
+  async searchInvoices(params: SearchInvoices): Promise<SearchResponse<InvoiceRead>> {
+    const { startDate, endDate, agencyId, creditNote, page, limit } = params;
+    const period = params.period ?? 'issued';
+    const hasDates = startDate !== undefined && endDate !== undefined;
+    if ((startDate || endDate || params.period) && (!hasDates || startDate > endDate))
+      throw new ValidationError('Provide a startDate on or before endDate.');
+    if (agencyId) await this.billingAgency(agencyId);
 
-    return this.request<SearchResponse<Invoice>>('GET', `/invoices?${query.toString()}`);
+    const query = new URLSearchParams();
+    if (params.query) query.set('keywords', params.query);
+    if (agencyId) query.set('perimeterAgencies[]', agencyId);
+    if (creditNote !== undefined) query.set('creditNote', String(creditNote));
+    if (hasDates && period === 'issued')
+      return this.searchByInvoiceDate(query, params, startDate, endDate);
+    if (hasDates) {
+      query.set('period', period === 'servicePeriod' ? 'period' : period);
+      query.set('startDate', startDate);
+      query.set('endDate', endDate + ' 23:59:59');
+    }
+
+    const result = await this.invoicePage(query, page, limit);
+    if (!result.data.every(invoice =>
+      (!agencyId || invoice.agencyId === agencyId) &&
+      (creditNote === undefined || invoice.creditNote === creditNote) &&
+      (!hasDates || (period === 'created'
+        ? Boolean(invoice.createdAt && invoice.createdAt.slice(0, 10) >= startDate && invoice.createdAt.slice(0, 10) <= endDate)
+        : Boolean(invoice.serviceStartDate && invoice.serviceEndDate &&
+          invoice.serviceStartDate.slice(0, 10) <= endDate && invoice.serviceEndDate.slice(0, 10) >= startDate)))))
+      throw new ApiError(502, 'Boond did not return the requested invoice filters consistently.', 'INVALID_RESPONSE');
+    return result;
   }
 
-  /**
-   * Get invoice by ID
-   */
-  async getInvoice(id: string): Promise<Invoice> {
-    return this.request<Invoice>('GET', `/invoices/${encodeURIComponent(id)}`);
+  private async invoicePage(filters: URLSearchParams, page: number, limit: number) {
+    const query = new URLSearchParams(filters);
+    query.set('page', String(page));
+    query.set('maxResults', String(limit));
+    const response = await this.request<InvoiceDocument<InvoiceEntity[]>>(
+      'GET', '/invoices?' + query, undefined, true
+    );
+    const total = response.meta?.totals?.rows;
+    if (typeof total !== 'number' || !Number.isSafeInteger(total) || total < 0 ||
+      !Array.isArray(response.data) || response.data.length !== Math.min(limit, Math.max(0, total - (page - 1) * limit)) ||
+      response.data.some(row => !row.id) || new Set(response.data.map(row => row.id)).size !== response.data.length)
+      throw new ApiError(502, 'Boond returned inconsistent invoice pagination.', 'INVALID_RESPONSE');
+    return { data: response.data.map(invoiceReader(response.included)), pagination: { page, limit, total } };
+  }
+
+  private async searchByInvoiceDate(
+    query: URLSearchParams, { page, limit, agencyId, creditNote }: SearchInvoices, startDate: string, endDate: string
+  ): Promise<SearchResponse<InvoiceRead>> {
+    // The invoice list has no issue-date filter. Locate each boundary in the date-sorted
+    // pages, then slice the exact matching range without scanning the full invoice history.
+    const pageSize = 100;
+    query.set('sort', 'date');
+    query.set('order', 'asc');
+    const first = await this.invoicePage(query, 1, pageSize);
+    const count = first.pagination.total;
+    const pages = new Map<number, Promise<InvoiceRead[]>>();
+    const dates = new Map<number, { first: string; last: string }>();
+    const loadPage = (index: number) => {
+      const cached = pages.get(index);
+      if (cached) return cached;
+      const response = index === 0 ? Promise.resolve(first) : this.invoicePage(query, index + 1, pageSize);
+      const result = response.then(result => {
+        let previous = '';
+        const valid = result.data.every(invoice => {
+          const date = invoice.issuedAt ?? '';
+          const matches = /^\d{4}-\d{2}-\d{2}$/.test(date) && date >= previous &&
+            (!agencyId || invoice.agencyId === agencyId) &&
+            (creditNote === undefined || invoice.creditNote === creditNote);
+          previous = date;
+          return matches;
+        });
+        const firstDate = result.data[0]?.issuedAt;
+        if (result.pagination.total !== count || !valid || !firstDate ||
+          [...dates].some(([otherIndex, range]) => otherIndex < index ? range.last > firstDate : range.first < previous))
+          throw new ApiError(502, 'Boond did not return a consistent invoice-date order and scope.', 'INVALID_RESPONSE');
+        dates.set(index, { first: firstDate, last: previous });
+        return result.data;
+      });
+      pages.set(index, result);
+      return result;
+    };
+    const boundary = async (belongsAfter: (date: string) => boolean) => {
+      let low = 0;
+      let high = Math.ceil(count / pageSize);
+      while (low < high) {
+        const middle = Math.floor((low + high) / 2);
+        const rows = await loadPage(middle);
+        if (belongsAfter(rows.at(-1)!.issuedAt!)) high = middle;
+        else low = middle + 1;
+      }
+      if (low * pageSize >= count) return count;
+      const rows = await loadPage(low);
+      return low * pageSize + rows.findIndex(row => belongsAfter(row.issuedAt!));
+    };
+    const [start, end] = await Promise.all([
+      boundary(date => date >= startDate), boundary(date => date > endDate),
+    ]);
+    const total = end - start;
+    const offset = start + (page - 1) * limit;
+    const pageEnd = Math.min(end, offset + limit);
+    if (offset >= pageEnd) return { data: [], pagination: { page, limit, total } };
+    const firstPage = Math.floor(offset / pageSize);
+    const lastPage = Math.floor((pageEnd - 1) / pageSize);
+    const data = (await Promise.all(firstPage === lastPage ? [loadPage(firstPage)] : [loadPage(firstPage), loadPage(lastPage)]))
+      .flat().slice(offset % pageSize, offset % pageSize + pageEnd - offset);
+    if (new Set(data.map(row => row.id)).size !== data.length ||
+      data.some(row => row.issuedAt! < startDate || row.issuedAt! > endDate))
+      throw new ApiError(502, 'Boond did not return the requested invoice-date page consistently.', 'INVALID_RESPONSE');
+    return { data, pagination: { page, limit, total } };
+  }
+
+  async getInvoice(id: string): Promise<InvoiceRead> {
+    const response = await this.request<InvoiceDocument<InvoiceEntity>>(
+      'GET', `/invoices/${encodeURIComponent(id)}/information`, undefined, true
+    );
+    if (response.data?.id !== id)
+      throw new ApiError(502, 'Boond returned no matching invoice information.', 'INVALID_RESPONSE');
+    return invoiceReader(response.included)(response.data);
+  }
+
+  private async billingAgency(id: string) {
+    const agency = await this.getAgency(id);
+    if (agency.id !== id || !agency.name)
+      throw new ApiError(502, 'Boond did not confirm the requested agency.', 'INVALID_RESPONSE');
+    return { id: agency.id, name: agency.name };
+  }
+
+  async getBillingReport({ startDate, endDate, agencyIds }: BillingReportInput) {
+    if (startDate > endDate) throw new ValidationError('Provide a startDate on or before endDate.');
+    const agencies = await Promise.all([...new Set(agencyIds)].map(id => this.billingAgency(id)));
+    const report = async (agency: { id: string; name: string } | null) => {
+      const query = new URLSearchParams({
+        reportingType: 'realData', reportingCategory: 'globalSynthesis',
+        period: 'onePeriod', startDate, endDate,
+      });
+      const indicators = Object.values(billingIndicators);
+      for (const indicator of indicators) query.append('scorecards[]', indicator);
+      if (agency) query.append('perimeterAgencies[]', agency.id);
+      const response = await this.request<BillingDocument>('GET', '/reporting-synthesis?' + query, undefined, true);
+      const dates = response.meta?.dates;
+      const rows = response.data;
+      if (!Array.isArray(rows) || rows.length !== indicators.length ||
+        dates?.startDate !== startDate || dates.endDate !== endDate)
+        throw new ApiError(502, 'Boond did not return both billing indicators for the requested period.', 'INVALID_RESPONSE');
+      const value = (indicator: string) => {
+        const matches = rows.filter(({ attributes }) =>
+          attributes?.scorecard?.reference === indicator && attributes.scorecard.category === 'globalSynthesis' &&
+          attributes.startDate === startDate && attributes.endDate === endDate);
+        const amount = matches[0]?.attributes?.value;
+        if (matches.length === 1 && (amount === '' || amount === null)) return null;
+        if (matches.length !== 1 || typeof amount !== 'number' &&
+          (typeof amount !== 'string' || !/^-?\d+(?:\.\d+)?$/.test(amount)) || !Number.isFinite(Number(amount)))
+          throw new ApiError(502, 'Boond returned an invalid billing indicator.', 'INVALID_RESPONSE');
+        return Number(amount);
+      };
+      return {
+        agency,
+        invoicedTurnover: value(billingIndicators.invoicedTurnover),
+        grossContributiveMargin: value(billingIndicators.grossContributiveMargin),
+      };
+    };
+    const [overall, ...byAgency] = await Promise.all([report(null), ...agencies.map(report)]);
+    return { startDate, endDate, basis: 'invoiceDate', indicators: billingIndicators, overall, byAgency };
   }
 
   async getInvoiceDefault(): Promise<Invoice> {

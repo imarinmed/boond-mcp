@@ -215,6 +215,30 @@ export const actionIdSchema = z.object({
 
 const boondRecordId = z.string().regex(/^\d+$/).describe('Boond numeric record ID as a string');
 
+export const searchInvoicesSchema = z.strictObject({
+  query: z.string().trim().min(1).optional().describe('Invoice reference or other Boond invoice keywords'),
+  page: z.number().int().min(1).default(1),
+  limit: z.number().int().min(1).max(100).default(20),
+  startDate: z.iso.date().optional().describe('Inclusive first date'),
+  endDate: z.iso.date().optional().describe('Inclusive last date'),
+  period: z.enum(['issued', 'created', 'servicePeriod']).optional().describe(
+    'Invoice issue date (default), creation date, or overlapping service period'
+  ),
+  agencyId: boondRecordId.optional().describe('Boond agency ID linked to the invoicing project'),
+  creditNote: z.boolean().optional().describe('True for credit notes, false for invoices only'),
+});
+
+export const billingReportSchema = z.strictObject({
+  startDate: z.iso.date().describe('Inclusive first invoice date'),
+  endDate: z.iso.date().describe('Inclusive last invoice date'),
+  agencyIds: z.array(boondRecordId).min(1).max(8).optional().describe(
+    'Boond agency IDs. Returns a separate report per agency and an overall report. Find IDs with boond_agencies_search.'
+  ),
+});
+
+export type SearchInvoices = z.infer<typeof searchInvoicesSchema>;
+export type BillingReportInput = z.infer<typeof billingReportSchema>;
+
 export const searchActionsSchema = z.strictObject({
   query: z.string().trim().min(1).optional().describe('Boond keywords for the entity linked to the action'),
   page: z.number().int().min(1).default(1),

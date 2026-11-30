@@ -197,8 +197,8 @@ describe('official GET/read endpoint reconciliation', () => {
     it('uses GET /invoices for invoices list/search', async () => {
       fetchMock.mockResolvedValueOnce(
         jsonResponse(200, {
-          data: [{ id: 'inv-1', number: 'INV-001' }],
-          pagination: { page: 1, limit: 20, total: 1 },
+          data: [{ id: 'inv-1', type: 'invoice', attributes: { reference: 'INV-001' } }],
+          meta: { totals: { rows: 1 } },
         })
       );
 
@@ -212,6 +212,8 @@ describe('official GET/read endpoint reconciliation', () => {
       const requestUrl = new URL(firstCallUrl);
 
       expect(requestUrl.pathname).toBe('/api/invoices');
+      expect(requestUrl.searchParams.get('keywords')).toBe('inv');
+      expect(requestUrl.searchParams.get('maxResults')).toBe('20');
       expect(firstCallOptions.method).toBe('GET');
     });
 
@@ -301,11 +303,10 @@ describe('official GET/read endpoint reconciliation', () => {
       expect(firstCallOptions.method).toBe('GET');
     });
 
-    it('uses GET /invoices/{id} for invoice profile', async () => {
+    it('uses GET /invoices/{id}/information for invoice details', async () => {
       fetchMock.mockResolvedValueOnce(
         jsonResponse(200, {
-          id: 'inv-42',
-          number: 'INV-001',
+          data: { id: 'inv-42', type: 'invoice', attributes: { reference: 'INV-001' } },
         })
       );
 
@@ -317,7 +318,7 @@ describe('official GET/read endpoint reconciliation', () => {
       const firstCallUrl = String(fetchMock.mock.calls[0]?.[0]);
       const firstCallOptions = fetchMock.mock.calls[0]?.[1] as { method?: string };
 
-      expect(firstCallUrl).toContain('/api/invoices/inv-42');
+      expect(new URL(firstCallUrl).pathname).toBe('/api/invoices/inv-42/information');
       expect(firstCallOptions.method).toBe('GET');
     });
 

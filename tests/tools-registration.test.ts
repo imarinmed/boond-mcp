@@ -302,11 +302,12 @@ describe('3. Finance Domain - Tool Registrations', () => {
   });
 
   describe('Invoices Tools', () => {
-    it('should register 5 invoice tools', () => {
+    it('should register invoice tools and read-only billing reporting', () => {
       registerInvoiceTools(mockServer as any, mockClient);
 
       const calls = mockServer.registerTool.mock.calls;
-      expect(calls.length).toBe(5);
+      expect(calls.length).toBe(6);
+      expect(calls.find(([name]) => name === 'boond_billing_report')?.[1].annotations.readOnlyHint).toBe(true);
     });
 
     it('should have invoice tools: search, get, create, update', () => {
@@ -385,14 +386,14 @@ describe('3. Finance Domain - Tool Registrations', () => {
   });
 
   describe('Finance Domain Total', () => {
-    it('should register 17 Finance tools total (invoices: 4, purchases: 4, orders: 4, banking: 3)', () => {
+    it('should register 18 Finance tools total', () => {
       registerInvoiceTools(mockServer as any, mockClient);
       registerPurchaseTools(mockServer as any, mockClient);
       registerOrderTools(mockServer as any, mockClient);
       registerBankingTools(mockServer as any, mockClient);
 
       const totalCalls = mockServer.registerTool.mock.calls.length;
-      expect(totalCalls).toBe(17);
+      expect(totalCalls).toBe(18);
     });
   });
 });
@@ -918,7 +919,7 @@ describe('9. Total Tool Count Verification', () => {
     mockClient = new BoondAPIClient('test-token');
   });
 
-  it('should register 127 tools across the explicitly exercised registration helpers', () => {
+  it('should register 128 tools across the explicitly exercised registration helpers', () => {
     registerCandidateTools(mockServer as any, mockClient);
     registerContactTools(mockServer as any, mockClient);
     registerResourceTools(mockServer as any, mockClient);
@@ -965,7 +966,7 @@ describe('9. Total Tool Count Verification', () => {
     registerAdvancedSearchTool(mockServer as any, mockClient);
 
     const totalCalls = mockServer.registerTool.mock.calls.length;
-    expect(totalCalls).toBe(127);
+    expect(totalCalls).toBe(128);
   });
 
   it('should verify all tools have descriptions', () => {

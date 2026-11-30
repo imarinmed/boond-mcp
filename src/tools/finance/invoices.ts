@@ -4,15 +4,16 @@
 
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { BoondAPIClient } from '../../api/client.js';
+import type { InvoiceRead } from '../../api/invoice-data.js';
 import {
-  searchParamsSchema,
+  billingReportSchema,
+  searchInvoicesSchema,
   createInvoiceSchema,
   invoiceIdSchema,
   updateInvoiceWithIdSchema,
 } from '../../types/schemas.js';
-import type { Invoice, SearchResponse } from '../../types/boond.js';
+import type { Invoice } from '../../types/boond.js';
 import { handleSearchError, handleToolError } from '../../utils/error-handling.js';
-import { enrichItemsWithDetails } from '../../utils/enrichment.js';
 import { pickCompanyId, pickStatus, pickTotal } from '../../utils/normalization.js';
 import { READ_TOOL_ANNOTATIONS, WRITE_TOOL_ANNOTATIONS } from '../../utils/tool-registry.js';
 import { dryRunSchema, dryRunResponse } from '../../utils/dry-run.js';
@@ -21,39 +22,25 @@ function toInvoiceRecord(invoice: Invoice): Record<string, unknown> {
   return invoice as unknown as Record<string, unknown>;
 }
 
-function shouldEnrichInvoice(invoice: Invoice): boolean {
-  const record = toInvoiceRecord(invoice);
-  return (
-    pickStatus(record) === 'unknown' ||
-    pickCompanyId(record) === 'unknown' ||
-    pickTotal(record) === 'unknown'
-  );
-}
-
-/**
- * Format invoice list for display
- */
-function formatInvoiceList(result: SearchResponse<Invoice>): string {
-  if (result.data.length === 0) {
-    return 'No invoices found.';
-  }
-
-  const invoices = result.data.map(invoice => {
-    const lines: string[] = [];
-    const record = toInvoiceRecord(invoice);
-    lines.push(`💰 Invoice #${invoice.id} (Status: ${pickStatus(record)})`);
-    lines.push(`   Company: ${pickCompanyId(record)}`);
-    lines.push(`   Total: ${pickTotal(record)}`);
-    if (invoice.issuedAt) lines.push(`   Issued: ${invoice.issuedAt}`);
-    if (invoice.dueDate) lines.push(`   Due Date: ${invoice.dueDate}`);
-    if (invoice.paidAt) lines.push(`   Paid: ${invoice.paidAt}`);
-    if (invoice.description) lines.push(`   Description: ${invoice.description}`);
-    return lines.join('\n');
-  });
-
-  const summary = `Found ${result.data.length} invoice(s) (Page ${result.pagination.page}/${Math.ceil(result.pagination.total / result.pagination.limit)} of ${result.pagination.total} total)`;
-
-  return `${summary}\n\n${invoices.join('\n\n')}`;
+function invoiceSummary(invoice: InvoiceRead) {
+  const kind = invoice.creditNote ? 'Credit note' : 'Invoice';
+  const currency = invoice.currency ?? (invoice.currencyId === undefined ? undefined : `currency ID ${invoice.currencyId}`);
+  const amount = (value: number | undefined) => value === undefined ? undefined : [value, currency].filter(v => v !== undefined).join(' ');
+  const fields: [string, string | number | undefined][] = [
+    ['Issue date', invoice.issuedAt],
+    ['Client company', invoice.companyName ?? invoice.companyId],
+    ['Bill to', invoice.billToName],
+    ['Issuing agency', invoice.agencyName ?? invoice.agencyId],
+    ['Invoiced excluding tax', amount(invoice.totalExcludingTax)],
+    ['Invoiced including tax', amount(invoice.totalIncludingTax)],
+    ['State ID', invoice.status],
+    ['Due date', invoice.dueDate],
+    ['Payment date', invoice.paidAt],
+  ];
+  return [
+    `${kind} ${invoice.reference ? `${invoice.reference} (ID ${invoice.id})` : `#${invoice.id}`}`,
+    ...fields.flatMap(([label, value]) => value === undefined ? [] : [`${label}: ${value}`]),
+  ].join('\n');
 }
 
 /**
@@ -91,25 +78,21 @@ export function registerInvoiceTools(server: McpServer, client: BoondAPIClient):
   server.registerTool(
     'boond_invoices_search',
     {
-      description: 'Search invoices by criteria',
+      description: 'Search invoices and credit notes by issue date, optional creation or service period, keywords, or agency. Returns invoiced amounts, agency and client. For complete invoice-date turnover or margin, use boond_billing_report.',
       annotations: READ_TOOL_ANNOTATIONS,
-      inputSchema: searchParamsSchema.shape,
+      inputSchema: searchInvoicesSchema.shape,
     },
     async params => {
       try {
-        const validated = searchParamsSchema.parse(params);
+        const validated = searchInvoicesSchema.parse(params);
         const result = await client.searchInvoices(validated);
-        result.data = await enrichItemsWithDetails(
-          result.data,
-          invoice => client.getInvoice(invoice.id),
-          shouldEnrichInvoice,
-          10
-        );
-        result.data = result.data.slice(0, validated.limit);
-        const text = formatInvoiceList(result);
-
         return {
-          content: [{ type: 'text', text }],
+          content: [{
+            type: 'text',
+            text: [`${result.pagination.total} matching invoices and credit notes. Page ${result.pagination.page}.`,
+              ...result.data.map(invoiceSummary)].join('\n\n'),
+          }],
+          structuredContent: { invoices: result.data, pagination: result.pagination },
         };
       } catch (error) {
         return handleSearchError(error, 'invoices');
@@ -123,7 +106,7 @@ export function registerInvoiceTools(server: McpServer, client: BoondAPIClient):
   server.registerTool(
     'boond_invoices_get',
     {
-      description: 'Get an invoice by ID',
+      description: 'Get an invoice by ID with invoiced amounts, issue date, billing customer and issuing entity.',
       annotations: READ_TOOL_ANNOTATIONS,
       inputSchema: invoiceIdSchema.shape,
     },
@@ -131,13 +114,37 @@ export function registerInvoiceTools(server: McpServer, client: BoondAPIClient):
       try {
         const validated = invoiceIdSchema.parse(params);
         const invoice = await client.getInvoice(validated.id);
-        const text = formatInvoice(invoice);
-
         return {
-          content: [{ type: 'text', text }],
+          content: [{ type: 'text', text: invoiceSummary(invoice) }],
+          structuredContent: { invoice },
         };
       } catch (error) {
         return handleToolError(error, 'retrieving', 'Invoice');
+      }
+    }
+  );
+
+  server.registerTool(
+    'boond_billing_report',
+    {
+      description: 'Get Boond’s official invoiced turnover excluding tax and gross contributive invoiced margin by invoice issue date. Optionally compare individual agency IDs. Values are in Boond reporting currency.',
+      annotations: READ_TOOL_ANNOTATIONS,
+      inputSchema: billingReportSchema.shape,
+    },
+    async params => {
+      try {
+        const result = await client.getBillingReport(billingReportSchema.parse(params));
+        const lines = [result.overall, ...result.byAgency].map(row =>
+          `${row.agency ? `${row.agency.name} (agency ${row.agency.id})` : 'Overall'}: ` +
+          `invoiced turnover excl. tax ${row.invoicedTurnover ?? 'unavailable'}; ` +
+          `gross contributive invoiced margin ${row.grossContributiveMargin ?? 'unavailable'}`
+        );
+        return {
+          content: [{ type: 'text', text: [`Boond Global Synthesis · invoice issue dates ${result.startDate} through ${result.endDate}`, ...lines].join('\n') }],
+          structuredContent: result,
+        };
+      } catch (error) {
+        return handleToolError(error, 'retrieving', 'Billing report');
       }
     }
   );
