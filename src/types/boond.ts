@@ -91,6 +91,13 @@ export interface Action {
   name: string;
   status: "open" | "in-progress" | "completed" | "cancelled";
   assignedTo?: string;
+  mainManagerId?: string;
+  dependsOnId?: string;
+  startDate?: string;
+  creationDate?: string;
+  updateDate?: string;
+  typeOf?: number;
+  text?: string;
   dueDate?: string;
   priority?: "low" | "medium" | "high";
   description?: string;

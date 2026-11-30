@@ -9,23 +9,25 @@ import {
 } from '../../types/schemas.js';
 import type { Action, SearchResponse } from '../../types/boond.js';
 import { handleSearchError, handleToolError } from '../../utils/error-handling.js';
-import { enrichItemsWithDetails } from '../../utils/enrichment.js';
-import { normalizeAction, pickName, pickStatus } from '../../utils/normalization.js';
+import { normalizeAction } from '../../utils/normalization.js';
 import { READ_TOOL_ANNOTATIONS, WRITE_TOOL_ANNOTATIONS } from '../../utils/tool-registry.js';
 import { dryRunSchema, dryRunResponse } from '../../utils/dry-run.js';
 
 function formatActionList(result: SearchResponse<Action>): string {
   if (result.data.length === 0) {
-    return 'No actions found.';
+    return result.pagination.total === 0 ? 'Boond reports 0 matching actions.'
+      : `No actions on page ${result.pagination.page}. Boond reports ${result.pagination.total} matching actions in total.`;
   }
 
   const actions = result.data.map(action => {
     const normalized = normalizeAction(action)._normalized;
     const lines: string[] = [];
     lines.push(`✓ ${normalized.name ?? `Action #${action.id}`} (ID: ${action.id})`);
-    lines.push(`   Status: ${normalized.status ?? 'unknown'}`);
+    if (normalized.status && normalized.status !== 'unknown') lines.push(`   Status: ${normalized.status}`);
     if (action.projectId) lines.push(`   Project ID: ${action.projectId}`);
-    if (action.assignedTo) lines.push(`   Assigned To: ${action.assignedTo}`);
+    if (action.mainManagerId ?? action.assignedTo) lines.push(`   Responsible manager ID: ${action.mainManagerId ?? action.assignedTo}`);
+    if (action.startDate) lines.push(`   Starts: ${action.startDate}`);
+    if (action.typeOf !== undefined) lines.push(`   Action type ID: ${action.typeOf}`);
     if (action.priority) lines.push(`   Priority: ${action.priority}`);
     if (action.dueDate) lines.push(`   Due Date: ${action.dueDate}`);
     if (action.description) lines.push(`   Description: ${action.description}`);
@@ -42,9 +44,11 @@ function formatAction(action: Action): string {
   const lines: string[] = [];
   lines.push(`✓ Action: ${normalized.name ?? `Action #${action.id}`}`);
   lines.push(`ID: ${action.id}`);
-  lines.push(`Status: ${normalized.status ?? 'unknown'}`);
+  if (normalized.status && normalized.status !== 'unknown') lines.push(`Status: ${normalized.status}`);
   if (action.projectId) lines.push(`Project ID: ${action.projectId}`);
-  if (action.assignedTo) lines.push(`Assigned To: ${action.assignedTo}`);
+  if (action.mainManagerId ?? action.assignedTo) lines.push(`Responsible manager ID: ${action.mainManagerId ?? action.assignedTo}`);
+  if (action.startDate) lines.push(`Starts: ${action.startDate}`);
+  if (action.typeOf !== undefined) lines.push(`Action type ID: ${action.typeOf}`);
   if (action.priority) lines.push(`Priority: ${action.priority}`);
   if (action.dueDate) lines.push(`Due Date: ${action.dueDate}`);
   if (action.description) lines.push(`Description: ${action.description}`);
@@ -58,43 +62,26 @@ export function registerActionTools(server: McpServer, client: BoondAPIClient): 
   server.registerTool(
     'boond_actions_search',
     {
-      description: 'Search actions by criteria',
+      description: 'Search or count Boond actions by responsible manager, inclusive dates, and action type ID or dictionary label. Resolve a person’s resource ID with boond_resources_search. Set countOnly for the Boond total across all matching pages.',
       annotations: READ_TOOL_ANNOTATIONS,
-      inputSchema: {
-        query: z.string().optional().describe('Search query'),
-        page: z.number().int().min(1).default(1).describe('Page number'),
-        limit: z.number().int().min(1).max(100).default(20).describe('Results per page'),
-        status: z
-          .enum(['open', 'in-progress', 'completed', 'cancelled'])
-          .optional()
-          .describe('Filter by action status'),
-        projectId: z.string().optional().describe('Filter by project ID'),
-        priority: z.enum(['low', 'medium', 'high']).optional().describe('Filter by priority'),
-      },
+      inputSchema: searchActionsSchema,
     },
-    async input => {
+    async params => {
       try {
-        const params = searchActionsSchema.parse(input);
         const result = await client.searchActions(params);
-        result.data = await enrichItemsWithDetails(
-          result.data,
-          action => client.getAction(String(action.id)),
-          action => {
-            const record = action as unknown as Record<string, unknown>;
-            const missingName = pickName(record).length === 0;
-            const missingStatus = pickStatus(record) === 'unknown';
-            return missingName || missingStatus;
-          },
-          10
-        );
-        result.data = result.data.slice(0, params.limit);
+        const { page, limit, total } = result.pagination;
+        const structuredContent = params.countOnly ? { total } : {
+          page, limit, total, hasMore: page * limit < total,
+          actions: result.data.map(action => ({
+            id: action.id, startDate: action.startDate, creationDate: action.creationDate,
+            updateDate: action.updateDate, managerId: action.mainManagerId, actionTypeId: action.typeOf,
+            linkedRecordId: action.dependsOnId,
+          })),
+        };
         return {
-          content: [
-            {
-              type: 'text',
-              text: formatActionList(result),
-            },
-          ],
+          structuredContent,
+          content: [{ type: 'text', text: params.countOnly
+            ? `Boond reports ${total} matching action(s).` : formatActionList(result) }],
         };
       } catch (error) {
         return handleSearchError(error, 'actions');

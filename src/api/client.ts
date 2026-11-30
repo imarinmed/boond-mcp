@@ -45,6 +45,7 @@ import type {
 } from '../types/boond.js';
 import type {
   SearchParams,
+  SearchActions,
   CreateCandidate,
   UpdateCandidate,
   CreateCompany,
@@ -445,7 +446,8 @@ export class BoondAPIClient {
   private async request<T>(
     method: 'GET' | 'POST' | 'PUT' | 'DELETE',
     endpoint: string,
-    body?: unknown
+    body?: unknown,
+    raw = false
   ): Promise<T> {
     const url = `${this.baseUrl}${endpoint}`;
 
@@ -576,6 +578,7 @@ export class BoondAPIClient {
       }
 
       const rawData = (await response.json()) as unknown;
+      if (raw) return rawData as T;
 
       // Transform JSON:API format (Boond /api/* responses) to internal SearchResponse format
       // Transform JSON:API list format: { meta: { totals: { rows } }, data: [...] }
@@ -1280,14 +1283,77 @@ export class BoondAPIClient {
   /**
    * Search actions
    */
-  async searchActions(params: SearchParams): Promise<SearchResponse<Action>> {
-    const query = new URLSearchParams({
-      ...(params.query && { query: params.query }),
-      page: String(params.page),
-      limit: String(Math.min(params.limit, 100)),
-    });
+  async searchActions(params: SearchActions): Promise<SearchResponse<Action>> {
+    const { managerId, assignedTo, startDate, endDate, projectId, status, priority, actionTypeName } = params;
+    if (status || priority) throw new ValidationError('Boond action search does not support status or priority.');
+    if (managerId && assignedTo && managerId !== assignedTo) throw new ValidationError('Use one manager ID.');
+    if (projectId && params.query) throw new ValidationError('Choose either projectId or keywords.');
+    if ((startDate || endDate || params.period) && (!startDate || !endDate || startDate > endDate))
+      throw new ValidationError('Provide a startDate on or before endDate.');
+    if (params.actionTypes && actionTypeName) throw new ValidationError('Choose either actionTypeName or actionTypes.');
 
-    return this.request<SearchResponse<Action>>('GET', `/actions?${query.toString()}`);
+    const manager = managerId ?? assignedTo;
+    const period = params.period ?? 'started';
+    const typeIds = actionTypeName
+      ? [await this.resolveActionType(actionTypeName, params.language)]
+      : [...new Set(params.actionTypes)];
+    const page = params.countOnly ? 1 : params.page;
+    const limit = params.countOnly ? 1 : Math.min(params.limit, 100);
+    const query = new URLSearchParams({ page: String(page), maxResults: String(limit) });
+    const keywords = projectId ? 'PRJ' + projectId : params.query;
+    if (keywords) query.set('keywords', keywords);
+    if (manager) query.append('perimeterManagers[]', manager);
+    if (startDate && endDate) {
+      query.set('period', period);
+      query.set('startDate', startDate);
+      query.set('endDate', endDate + ' 23:59:59');
+    }
+    for (const typeId of typeIds) query.append('actionTypes[]', String(typeId));
+
+    const result = await this.request<{ meta?: { totals?: { rows?: number } }; data?: JsonApiEntity[] }>(
+      'GET', '/actions?' + query.toString(), undefined, true
+    );
+    const total = result?.meta?.totals?.rows;
+    if (typeof total !== 'number' || !Number.isSafeInteger(total) || total < 0 || !Array.isArray(result?.data))
+      throw new ApiError(502, 'Boond returned no reliable action total.', 'INVALID_RESPONSE');
+    const data = result.data.map(row => normalizeJsonApiEntity(row) as unknown as Action);
+    const periodField = { started: 'startDate', created: 'creationDate', updated: 'updateDate' } as const;
+    const valid = data.every(action => {
+      const date = action[periodField[period]]?.slice(0, 10) ?? '';
+      return !!action.id &&
+        (!manager || action.mainManagerId === manager) &&
+        (!projectId || action.dependsOnId === projectId) &&
+        (!typeIds.length || (action.typeOf !== undefined && typeIds.includes(action.typeOf))) &&
+        (!startDate || !endDate || (date >= startDate && date <= endDate));
+    });
+    const expected = Math.min(limit, Math.max(0, total - (page - 1) * limit));
+    if (!valid || data.length !== expected || new Set(data.map(action => action.id)).size !== data.length)
+      throw new ApiError(502, 'Boond did not return the requested action filters and page consistently.', 'INVALID_RESPONSE');
+
+    return { data: params.countOnly ? [] : data, pagination: { page, limit, total } };
+  }
+
+  private async resolveActionType(name: string, language: 'fr' | 'en' | 'es' = 'en'): Promise<number> {
+    const { data } = await this.getDictionary({ language });
+    const categories = data.setting['action'];
+    if (!categories || typeof categories !== 'object')
+      throw new ApiError(502, 'Boond returned no action type dictionary.', 'INVALID_RESPONSE');
+
+    const normalize = (label: string) => label.normalize('NFD').replace(/\p{M}/gu, '')
+      .toLowerCase().replace(/\s*\([^()]*\)\s*$/, '').trim();
+    const requested = normalize(name);
+    const ids = new Set<number>();
+    for (const group of Object.values(categories)) {
+      if (!Array.isArray(group)) continue;
+      for (const entry of group) {
+        if (Number.isSafeInteger(entry?.id) && typeof entry.value === 'string' && normalize(entry.value) === requested) {
+          ids.add(entry.id);
+        }
+      }
+    }
+    if (ids.size !== 1)
+      throw new ValidationError('The action type label is unknown or ambiguous. Use boond_dictionary_get with category action, then specify actionTypes.');
+    return [...ids][0]!;
   }
 
   /**
@@ -1903,37 +1969,36 @@ export class BoondAPIClient {
     throw lastError;
   }
 
-  /**
-   * Search settings
-   */
+  private async readApplicationConfiguration(path: string) {
+    const result = await this.request<{ meta?: Record<string, unknown>; data?: { setting?: Record<string, unknown> } }>(
+      'GET', path, undefined, true
+    );
+    const setting = result?.data?.setting;
+    if (!setting || typeof setting !== 'object' || Array.isArray(setting))
+      throw new ApiError(502, 'Boond returned no application configuration.', 'INVALID_RESPONSE');
+    return { meta: result.meta ?? {}, data: { setting } };
+  }
+
+  /** List provider setting groups without returning their full configuration. */
   async searchSettings(): Promise<SearchResponse<Setting>> {
-    return this.request<SearchResponse<Setting>>('GET', '/application/settings');
+    const { data: { setting } } = await this.readApplicationConfiguration('/application/settings');
+    const data = Object.keys(setting).map(key => ({ id: key, key, category: key, value: undefined }));
+    return { data, pagination: { page: 1, limit: data.length || 1, total: data.length } };
   }
 
   async getSetting(id: string): Promise<Setting> {
-    return this.request<Setting>('GET', `/settings/${encodeURIComponent(id)}`);
+    const { data: { setting } } = await this.readApplicationConfiguration('/application/settings');
+    if (!Object.hasOwn(setting, id)) throw new NotFoundError('Setting group not found');
+    return { id, key: id, category: id, value: setting[id] };
   }
 
-  /**
-   * Get application dictionary
-   */
-  async getDictionary(params?: {
-    language?: 'fr' | 'en' | 'es';
-    mergeAllLanguages?: boolean;
-  }): Promise<{ meta: Record<string, unknown>; data: { setting: Record<string, unknown> } }> {
+  /** Get the provider dictionary envelope, keeping the setting groups intact. */
+  async getDictionary(params?: { language?: 'fr' | 'en' | 'es'; mergeAllLanguages?: boolean }) {
     const query = new URLSearchParams();
-    if (params?.language) {
-      query.set('language', params.language);
-    }
-    if (params?.mergeAllLanguages !== undefined) {
-      query.set('mergeAllLanguages', String(params.mergeAllLanguages));
-    }
+    if (params?.language) query.set('language', params.language);
+    if (params?.mergeAllLanguages !== undefined) query.set('mergeAllLanguages', String(params.mergeAllLanguages));
     const qs = query.toString();
-    const path = qs ? `/application/dictionary?${qs}` : '/application/dictionary';
-    return this.request<{
-      meta: Record<string, unknown>;
-      data: { setting: Record<string, unknown> };
-    }>('GET', path);
+    return this.readApplicationConfiguration(qs ? '/application/dictionary?' + qs : '/application/dictionary');
   }
 
   /**

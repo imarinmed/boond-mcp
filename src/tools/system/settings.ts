@@ -12,17 +12,7 @@ function formatSettingList(result: SearchResponse<Setting>): string {
     return 'No settings found.';
   }
 
-  const settings = result.data.map(setting => {
-    const lines: string[] = [];
-    lines.push(`⚙️ ${setting.key} (ID: ${setting.id})`);
-    if (setting.category) lines.push(`   Category: ${setting.category}`);
-    lines.push(`   Value: ${JSON.stringify(setting.value)}`);
-    return lines.join('\n');
-  });
-
-  const summary = `Found ${result.data.length} setting(s) (Page ${result.pagination.page}/${Math.ceil(result.pagination.total / result.pagination.limit)} of ${result.pagination.total} total)`;
-
-  return `${summary}\n\n${settings.join('\n\n')}`;
+  return 'Setting groups: ' + result.data.map(setting => setting.id).join(', ');
 }
 
 function formatSetting(setting: Setting): string {
@@ -41,7 +31,7 @@ export function registerSettingTools(server: McpServer, client: BoondAPIClient):
   server.registerTool(
     'boond_settings_search',
     {
-      description: 'Search all system settings',
+      description: 'List Boond application setting group IDs',
       annotations: READ_TOOL_ANNOTATIONS,
       inputSchema: z.object({}).shape,
     },
@@ -62,7 +52,7 @@ export function registerSettingTools(server: McpServer, client: BoondAPIClient):
   server.registerTool(
     'boond_settings_get',
     {
-      description: 'Get a setting by ID',
+      description: 'Get a Boond application setting group by its ID from boond_settings_search',
       annotations: READ_TOOL_ANNOTATIONS,
       inputSchema: settingIdSchema.shape,
     },

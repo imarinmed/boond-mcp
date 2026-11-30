@@ -213,13 +213,24 @@ export const actionIdSchema = z.object({
   id: z.string().min(1, 'Action ID is required'),
 });
 
-export const searchActionsSchema = z.object({
-  query: z.string().optional(),
+const boondRecordId = z.string().regex(/^\d+$/).describe('Boond numeric record ID as a string');
+
+export const searchActionsSchema = z.strictObject({
+  query: z.string().trim().min(1).optional().describe('Boond keywords for the entity linked to the action'),
   page: z.number().int().min(1).default(1),
   limit: z.number().int().min(1).max(100).default(20),
-  status: z.enum(['open', 'in-progress', 'completed', 'cancelled']).optional(),
-  projectId: z.string().optional(),
-  priority: z.enum(['low', 'medium', 'high']).optional(),
+  managerId: boondRecordId.optional().describe('Responsible manager’s Boond resource ID (mainManager)'),
+  assignedTo: boondRecordId.optional().describe('Alias for managerId'),
+  period: z.enum(['started', 'created', 'updated']).optional().describe('Date field to use, defaults to started'),
+  startDate: z.iso.date().optional().describe('Inclusive first date (YYYY-MM-DD, Boond workspace time)'),
+  endDate: z.iso.date().optional().describe('Inclusive last date (YYYY-MM-DD, Boond workspace time)'),
+  actionTypes: z.array(z.number().int().nonnegative()).min(1).max(30).optional().describe('Action type IDs from the Boond dictionary'),
+  actionTypeName: z.string().trim().min(1).max(120).optional().describe('Exact dictionary label, for example Prospection Meeting'),
+  language: z.enum(['fr', 'en', 'es']).optional().describe('Dictionary language for actionTypeName, defaults to English'),
+  countOnly: z.boolean().optional().describe('Return the total matching count without action records'),
+  projectId: boondRecordId.optional().describe('Project linked to the action'),
+  status: z.enum(['open', 'in-progress', 'completed', 'cancelled']).optional().describe('Deprecated. Boond action search has no status filter'),
+  priority: z.enum(['low', 'medium', 'high']).optional().describe('Deprecated. Boond action search has no priority filter'),
 });
 
 export const createActionSchema = z.object({

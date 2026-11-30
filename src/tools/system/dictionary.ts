@@ -1,9 +1,11 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import type { BoondAPIClient } from "../../api/client.js";
+import { NotFoundError, type BoondAPIClient } from "../../api/client.js";
 import { z } from "zod";
+import { READ_TOOL_ANNOTATIONS } from "../../utils/tool-registry.js";
 import { handleToolError } from "../../utils/error-handling.js";
 
 const dictionaryParamsSchema = z.object({
+  category: z.string().trim().min(1).max(80).optional().describe("Category to return, for example action. Omit to list categories."),
   language: z
     .enum(["fr", "en", "es"])
     .optional()
@@ -21,34 +23,25 @@ export function registerDictionaryTools(
   server.registerTool(
     "boond_dictionary_get",
     {
-      description:
-        "Get the application dictionary containing all configurable lookup values " +
-        "(action types, countries, currencies, statuses, etc.). " +
-        "Returns data.setting with all dictionary categories.",
+      description: "List Boond dictionary categories or retrieve the values for one category. Use category action for action type IDs and labels.",
+      annotations: READ_TOOL_ANNOTATIONS,
       inputSchema: dictionaryParamsSchema.shape,
     },
     async (params) => {
       try {
-        const validated = dictionaryParamsSchema.parse(params);
-        const clientParams: { language?: 'fr' | 'en' | 'es'; mergeAllLanguages?: boolean } = {};
-        if (validated.language) {
-          clientParams.language = validated.language;
-        }
-        if (validated.mergeAllLanguages !== undefined) {
-          clientParams.mergeAllLanguages = validated.mergeAllLanguages;
-        }
-        const result = await client.getDictionary(clientParams);
-
-        const settingKeys = Object.keys(result.data?.setting ?? {});
-        const summary = `Dictionary loaded: ${settingKeys.length} categories available`;
-        const categories = settingKeys.length > 0
-          ? `\nCategories: ${settingKeys.join(", ")}`
-          : "";
-
-        const text = `${summary}${categories}\n\n${JSON.stringify(result.data.setting, null, 2)}`;
-
+        const { category, language, mergeAllLanguages } = dictionaryParamsSchema.parse(params);
+        const { data: { setting } } = await client.getDictionary({
+          ...(language && { language }),
+          ...(mergeAllLanguages !== undefined && { mergeAllLanguages }),
+        });
+        if (category && !Object.hasOwn(setting, category)) throw new NotFoundError("Dictionary category not found");
+        const categories = Object.keys(setting);
+        const structuredContent = category ? { category, values: setting[category] } : { categories };
         return {
-          content: [{ type: "text", text }],
+          structuredContent,
+          content: [{ type: "text", text: category
+            ? JSON.stringify(structuredContent, null, 2)
+            : "Dictionary categories: " + categories.join(", ") }],
         };
       } catch (error) {
         return handleToolError(error, "retrieving", "Dictionary");

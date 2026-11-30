@@ -74,8 +74,8 @@ describe('official GET/read endpoint reconciliation', () => {
   it('uses GET /application/settings for settings read/search', async () => {
     fetchMock.mockResolvedValueOnce(
       jsonResponse(200, {
-        data: [{ id: 's-1', key: 'timezone', value: 'UTC' }],
-        pagination: { page: 1, limit: 100, total: 1 },
+        meta: {},
+        data: { setting: { timezone: 'UTC' } },
       })
     );
 
