@@ -911,13 +911,14 @@ export class BoondAPIClient {
    * Search resources
    */
   async searchResources(params: SearchParams): Promise<SearchResponse<Resource>> {
+    const limit = Math.min(params.limit, 100);
     const query = new URLSearchParams({
-      ...(params.query && { query: params.query }),
+      ...(params.query && { keywords: params.query }),
       page: String(params.page),
-      limit: String(Math.min(params.limit, 100)), // Cap at 100
+      maxResults: String(limit),
     });
-
-    return this.request<SearchResponse<Resource>>('GET', `/resources?${query.toString()}`);
+    const result = await this.request<SearchResponse<Resource>>('GET', `/resources?${query.toString()}`);
+    return { data: result.data, pagination: { total: result.pagination.total, page: params.page, limit } };
   }
 
   /**

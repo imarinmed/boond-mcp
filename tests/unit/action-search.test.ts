@@ -93,3 +93,18 @@ it('lists settings without configuration values and reads a requested group', as
   expect((await client.getSetting('timezone')).value).toBe('UTC');
   await expect(client.getSetting('missing')).rejects.toThrow(/not found/i);
 });
+
+it('finds a responsible manager by name with Boond resource keywords', async () => {
+  const fetch = vi.fn().mockResolvedValueOnce(json({
+    meta: { totals: { rows: 3 } },
+    data: [{ id: '42', attributes: { firstName: 'Casey', lastName: 'Manager' } }],
+  }));
+  vi.stubGlobal('fetch', fetch);
+  const client = new BoondAPIClient('test');
+  const result = await client.searchResources({ query: 'Casey Manager', page: 2, limit: 2 });
+  const request = new URL(fetch.mock.calls[0]![0]);
+  expect(request.pathname).toBe('/api/resources');
+  expect(Object.fromEntries(request.searchParams)).toEqual({ keywords: 'Casey Manager', page: '2', maxResults: '2' });
+  expect(result.data[0]?.id).toBe('42');
+  expect(result.pagination).toEqual({ page: 2, limit: 2, total: 3 });
+});
