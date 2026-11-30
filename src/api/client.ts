@@ -718,7 +718,14 @@ export class BoondAPIClient {
    * Get company by ID
    */
   async getCompany(id: string): Promise<Company> {
-    return this.request<Company>('GET', `/companies/${encodeURIComponent(id)}`);
+    const company = await this.request<Company & { creationDate?: string; updateDate?: string }>(
+      'GET', `/companies/${encodeURIComponent(id)}`
+    );
+    return {
+      ...company,
+      ...(company.createdAt === undefined && typeof company.creationDate === 'string' ? { createdAt: company.creationDate } : {}),
+      ...(company.updatedAt === undefined && typeof company.updateDate === 'string' ? { updatedAt: company.updateDate } : {}),
+    };
   }
 
   async getCompanyContacts(id: string): Promise<SearchResponse<Contact>> {

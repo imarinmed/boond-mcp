@@ -4,6 +4,7 @@ import { z } from 'zod';
 import type { BoondAPIClient } from '../../api/client.js';
 import type { CurrentUser } from '../../types/boond.js';
 import { handleToolError } from '../../utils/error-handling.js';
+import { READ_TOOL_ANNOTATIONS } from '../../utils/tool-registry.js';
 
 function formatCurrentUser(currentUser: CurrentUser): string {
   const lines: string[] = [];
@@ -30,6 +31,7 @@ export function registerCurrentUserTools(server: McpServer, client: BoondAPIClie
     {
       description:
         'Get the authenticated current user profile and identity context from the application.',
+      annotations: READ_TOOL_ANNOTATIONS,
       inputSchema: z.object({}).shape,
     },
     async () => {

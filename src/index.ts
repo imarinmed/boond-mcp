@@ -12,6 +12,7 @@ import cors from 'cors';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { mountStreamableHttp } from './streamable-http.js';
 import { verifyInnoOpsCredential } from './innoops-credentials.js';
+import { collectBoondAuditTools, createBoondAuditSink, type BoondAuditTools } from './innoops-audit.js';
 import { BoondAPIClient } from './api/client.js';
 import { applyInputSanitizationToServer } from './utils/input-sanitization.js';
 import { applyRateLimitingToServer, createRateLimiterFromEnv } from './utils/rate-limiter.js';
@@ -120,11 +121,12 @@ async function main(): Promise<void> {
       );
     }
 
-    const createServer = (legacyRegistry = false) => {
+    const createServer = (legacyRegistry = false, auditTools?: BoondAuditTools) => {
       const server = new McpServer({ name: 'boond-mcp', version: '0.1.0' });
       applyRateLimitingToServer(server, rateLimiter);
       applyInputSanitizationToServer(server);
       if (legacyRegistry) applyToolRegistry(server);
+      if (auditTools) collectBoondAuditTools(server, auditTools);
       // Register all tools
       // HR Domain
       registerCandidateTools(server, apiClient);
@@ -206,6 +208,7 @@ async function main(): Promise<void> {
 
       const keyDigest = createHash('sha256').update(mcpApiKey).digest();
       const innoOpsSigningKey = process.env['MCP_INNOOPS_SIGNING_KEY'];
+      const audit = createBoondAuditSink(process.env['MCP_INNOOPS_AUDIT_URL'], innoOpsSigningKey);
       const authorize: express.RequestHandler = (req, res, next) => {
         const key = req.header('x-api-key');
         if (!key || !timingSafeEqual(keyDigest, createHash('sha256').update(key).digest())) {
@@ -221,12 +224,13 @@ async function main(): Promise<void> {
       const authorizeStream: express.RequestHandler = (req, res, next) => {
         const key = req.header('x-api-key');
         if (key && innoOpsSigningKey && verifyInnoOpsCredential(key, innoOpsSigningKey)) {
+          if (audit) res.locals['innoOpsKeyDigest'] = createHash('sha256').update(key).digest('hex');
           next();
           return;
         }
         authorize(req, res, next);
       };
-      mountStreamableHttp(app, createServer, authorize, origins, () => apiClient.getCurrentUser(), authorizeStream);
+      mountStreamableHttp(app, tools => createServer(false, tools), authorize, origins, () => apiClient.getCurrentUser(), authorizeStream, audit);
 
       // Health check endpoint
       app.get('/health', (_req, res) => {
