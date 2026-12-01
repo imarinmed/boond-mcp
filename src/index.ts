@@ -10,6 +10,7 @@ import { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js';
 import express from 'express';
 import cors from 'cors';
 import { createHash, timingSafeEqual } from 'node:crypto';
+import { startInnoOpsClock } from './innoops-scheduler.js';
 import { mountStreamableHttp } from './streamable-http.js';
 import { verifyInnoOpsCredential } from './innoops-credentials.js';
 import { collectBoondAuditTools, createBoondAuditSink, type BoondAuditTools } from './innoops-audit.js';
@@ -355,6 +356,10 @@ async function main(): Promise<void> {
 
       // Start HTTP server
       const httpServer = app.listen(port, () => {
+        if (transportType === 'streamable-http') {
+          const stopClock = startInnoOpsClock(process.env['INNOOPS_SCHEDULER_TICK_SECRET']);
+          httpServer.once('close', stopClock);
+        }
         console.error(`Boond MCP listening on port ${port}`);
         console.error('Streamable HTTP: /mcp/stream');
         console.error('Health check: /health');
