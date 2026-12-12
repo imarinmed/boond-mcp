@@ -899,12 +899,11 @@ export class BoondAPIClient {
    */
   async searchOpportunities(params: SearchParams): Promise<SearchResponse<Opportunity>> {
     const query = new URLSearchParams({
-      ...(params.query && { query: params.query }),
+      ...(params.query && { keywords: params.query }),
       page: String(params.page),
-      limit: String(Math.min(params.limit, 100)), // Cap at 100
+      maxResults: String(Math.min(params.limit, 100)),
     });
-
-    return this.request<SearchResponse<Opportunity>>('GET', `/opportunities?${query.toString()}`);
+    return this.request<SearchResponse<Opportunity>>('GET', `/opportunities?${query}`);
   }
 
   /**
@@ -1042,16 +1041,34 @@ export class BoondAPIClient {
    * Search resources
    */
   async searchResources(params: SearchParams & {
+    agencyId?: string | undefined;
     proximity?: { location: string; radiusKm: number } | undefined;
   }): Promise<SearchResponse<Resource>> {
     const limit = Math.min(params.limit, 100);
     const query = new URLSearchParams({
       ...(params.query && { keywords: params.query }),
       ...(params.proximity && { location: params.proximity.location, geoDistance: String(params.proximity.radiusKm) }),
+      ...(params.agencyId && { 'perimeterAgencies[]': params.agencyId }),
       page: String(params.page),
       maxResults: String(limit),
     });
-    const result = await this.request<SearchResponse<Resource>>('GET', `/resources?${query.toString()}`);
+    if (params.agencyId) {
+      const result = await this.request<{ meta?: { totals?: { rows?: number } }; data?: JsonApiEntity[] }>(
+        'GET', `/resources?${query}`, undefined, true);
+      const total = result?.meta?.totals?.rows;
+      if (typeof total !== 'number' || !Number.isSafeInteger(total) || total < 0 ||
+          !Array.isArray(result?.data) || result.data.some(row => !row?.id)) {
+        throw new ApiError(502, 'Boond did not return a reliable agency roster total.', 'INVALID_RESPONSE');
+      }
+      const data = result.data.map(row => normalizeJsonApiEntity(row) as unknown as Resource);
+      if (data.length !== Math.min(limit, Math.max(0, total - (params.page - 1) * limit)) ||
+          new Set(data.map(resource => resource.id)).size !== data.length ||
+          data.some(resource => resource.agencyId !== params.agencyId)) {
+        throw new ApiError(502, 'Boond did not confirm the requested resource agency and page.', 'INVALID_RESPONSE');
+      }
+      return { data, pagination: { total, page: params.page, limit } };
+    }
+    const result = await this.request<SearchResponse<Resource>>('GET', `/resources?${query}`);
     return { data: result.data, pagination: { total: result.pagination.total, page: params.page, limit } };
   }
 
@@ -1261,22 +1278,29 @@ export class BoondAPIClient {
       params.startMonth || (params.startDate ? toYearMonth(params.startDate) : currentMonth);
     const endMonth = params.endMonth || (params.endDate ? toYearMonth(params.endDate) : startMonth);
 
+    if (startMonth > endMonth) throw new ValidationError('Start month must be on or before end month.');
+    if (params.status === 'draft') throw new ValidationError('Boond does not expose a draft timesheet search filter.');
+    const states = { submitted: 'waitingForValidation', approved: 'validated', rejected: 'rejected' } as const;
     const query = new URLSearchParams({
-      ...(params.resourceId && { resourceId: params.resourceId }),
+      ...(params.resourceId && { keywords: 'COMP' + params.resourceId }),
       startMonth,
       endMonth,
-      ...(params.startDate && { startDate: params.startDate }),
-      ...(params.endDate && { endDate: params.endDate }),
-      ...(params.status && { status: params.status }),
+      ...(params.status && { 'validationStates[]': states[params.status] }),
       page: String(params.page),
-      limit: String(Math.min(params.limit, 100)), // Cap at 100
+      maxResults: String(Math.min(params.limit, 100)),
     });
 
     try {
-      return await this.request<SearchResponse<TimeReport>>(
+      const result = await this.request<SearchResponse<TimeReport>>(
         'GET',
         `/times-reports?${query.toString()}`
       );
+      if (result.data.length > Math.min(params.limit, 100) || result.data.some(row =>
+          (row.term && (row.term < startMonth || row.term > endMonth)) ||
+          (params.resourceId && row.resourceId !== params.resourceId))) {
+        throw new ApiError(502, 'Boond did not honor the timesheet scope or page size.', 'INVALID_RESPONSE');
+      }
+      return result;
     } catch (error) {
       const statusCode = getApiStatusCode(error);
       if (statusCode === 404 || statusCode === 405 || statusCode === 422) {
@@ -1833,26 +1857,50 @@ export class BoondAPIClient {
    * Get banking account by ID
    */
   async getBankingAccount(id: string): Promise<BankingAccount> {
-    return this.request<BankingAccount>('GET', `/banking-accounts/${encodeURIComponent(id)}`);
+    const accounts = await this.searchBankingAccounts();
+    const account = accounts.data.find(row => String(row.id) === id);
+    if (!account) throw new NotFoundError('Banking account is outside the visible account list.');
+    return account;
   }
 
-  /**
-   * Search banking transactions for an account
-   */
   async searchBankingTransactions(
     accountId: string,
-    params: SearchParams
+    params: SearchParams,
   ): Promise<SearchResponse<BankingTransaction>> {
+    const size = Math.min(params.limit, 100);
     const query = new URLSearchParams({
-      ...(params.query && { query: params.query }),
+      'bankingAccounts[]': accountId,
+      ...(params.query && { keywords: params.query }),
       page: String(params.page),
-      limit: String(Math.min(params.limit, 100)),
+      maxResults: String(size),
+      sort: 'date',
+      order: 'desc',
     });
+    const result = await this.request<SearchResponse<BankingTransaction>>('GET', `/banking-transactions?${query}`);
+    if (result.data.length > size || result.data.some(row => String(row.accountId) !== accountId)) {
+      throw new ApiError(502, 'Boond did not honor the banking account or page size.', 'INVALID_RESPONSE');
+    }
+    return result;
+  }
 
-    return this.request<SearchResponse<BankingTransaction>>(
-      'GET',
-      `/banking-accounts/${encodeURIComponent(accountId)}/transactions?${query.toString()}`
-    );
+  async getAbsenceBalances(resourceId: string) {
+    const response = await this.request<SearchResponse<Record<string, unknown>>>(
+      'GET', `/resources/${encodeURIComponent(resourceId)}/absences-accounts`);
+    if (!Array.isArray(response.data)) {
+      throw new ApiError(502, 'Boond returned no usable absence account list.', 'INVALID_RESPONSE');
+    }
+    return response.data.map(row => {
+      const number = (key: string) => typeof row[key] === 'number' && Number.isFinite(row[key]) ? row[key] as number : null;
+      const string = (key: string) => typeof row[key] === 'string' ? row[key] as string : null;
+      const unit = row['workUnitType'];
+      return {
+        id: string('id'), year: number('year'), period: string('period'),
+        type: unit && typeof unit === 'object' && 'name' in unit && typeof unit.name === 'string' ? unit.name : null,
+        acquired: number('amountAcquired'), used: number('amountAcquiredUsed'),
+        remainingAfterUsed: number('deltaAcquiredUsed'), remainingAfterAsked: number('deltaAcquiredAsked'),
+        quotaExists: typeof row['isQuotaExists'] === 'boolean' ? row['isQuotaExists'] : null,
+      };
+    });
   }
 
   // ============================================================================

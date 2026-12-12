@@ -17,6 +17,22 @@ import { handleSearchError, handleToolError } from '../../utils/error-handling.j
 import { WRITE_TOOL_ANNOTATIONS, READ_TOOL_ANNOTATIONS } from '../../utils/tool-registry.js';
 import { dryRunSchema, dryRunResponse } from '../../utils/dry-run.js';
 
+function opportunityValue(opportunity: Opportunity) {
+  const value = opportunity.turnoverEstimatedExcludingTax ?? opportunity.value;
+  const currency = typeof opportunity.currency === 'string' && /^[A-Z]{3}$/.test(opportunity.currency)
+    ? opportunity.currency : undefined;
+  const currencyId = typeof opportunity.currency === 'number' ? opportunity.currency : opportunity.currencyId;
+  return { value, currency, currencyId,
+    valueBasis: opportunity.turnoverEstimatedExcludingTax !== undefined ? 'estimatedExcludingTax' : null };
+}
+
+function opportunityValueText(opportunity: Opportunity) {
+  const { value, currency, currencyId, valueBasis } = opportunityValue(opportunity);
+  if (value === undefined) return null;
+  const unit = currency ?? (currencyId === undefined ? '(currency unavailable)' : 'currency ID ' + currencyId);
+  return `${valueBasis ? 'Estimated turnover excl. tax' : 'Value'}: ${value} ${unit}`;
+}
+
 /**
  * Format opportunity list for display
  */
@@ -30,7 +46,8 @@ function formatOpportunityList(result: SearchResponse<Opportunity>): string {
     lines.push(`💼 ${opportunity.name} (ID: ${opportunity.id})`);
     if (opportunity.companyId) lines.push(`   Company ID: ${opportunity.companyId}`);
     if (opportunity.status) lines.push(`   Status: ${opportunity.status}`);
-    if (opportunity.value) lines.push(`   Value: $${opportunity.value}`);
+    const amount = opportunityValueText(opportunity);
+    if (amount) lines.push(`   ${amount}`);
     if (opportunity.probability) lines.push(`   Probability: ${opportunity.probability}%`);
     if (opportunity.expectedCloseDate)
       lines.push(`   Expected Close: ${opportunity.expectedCloseDate}`);
@@ -53,7 +70,8 @@ function formatOpportunity(opportunity: Opportunity): string {
   if (opportunity.companyId) lines.push(`Company ID: ${opportunity.companyId}`);
   if (opportunity.contactId) lines.push(`Contact ID: ${opportunity.contactId}`);
   if (opportunity.status) lines.push(`Status: ${opportunity.status}`);
-  if (opportunity.value) lines.push(`Value: $${opportunity.value}`);
+  const amount = opportunityValueText(opportunity);
+  if (amount) lines.push(amount);
   if (opportunity.probability) lines.push(`Probability: ${opportunity.probability}%`);
   if (opportunity.expectedCloseDate)
     lines.push(`Expected Close Date: ${opportunity.expectedCloseDate}`);
@@ -83,6 +101,10 @@ export function registerOpportunityTools(server: McpServer, client: BoondAPIClie
 
         return {
           content: [{ type: 'text', text }],
+          structuredContent: { pagination: result.pagination, opportunities: result.data.map(row => ({
+            id: row.id, name: row.name, status: row.status, expectedCloseDate: row.expectedCloseDate,
+            ...opportunityValue(row),
+          })) },
         };
       } catch (error) {
         return handleSearchError(error, 'opportunities');

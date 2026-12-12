@@ -41,20 +41,18 @@ function readNumber(record: Record<string, unknown>, keys: string[]): number | u
 }
 
 function formatDate(value: string | undefined): string {
-  if (!value) {
-    return 'Unknown';
-  }
+  if (!value) return 'Unknown';
+  if (/^\d{4}-\d{2}$/.test(value)) return value;
   const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime())) {
-    return value;
-  }
-  return parsed.toLocaleDateString();
+  return Number.isNaN(parsed.getTime()) ? value : value.slice(0, 10);
 }
 
 function normalizeTimeReport(report: TimeReport): {
   id: string;
   date: string;
   hours: string;
+  term: string | null;
+  regularDays: number | null;
   resourceId: string;
   projectId: string;
   status: string;
@@ -83,12 +81,12 @@ function normalizeTimeReport(report: TimeReport): {
       ? (firstRegularTime['project'] as Record<string, unknown>)['id']
       : undefined;
 
-  const regularHours = regularTimes
+  const regularDays = regularTimes
     .map(item => item['duration'])
     .reduce<number | undefined>((acc, value) => {
       const next =
         typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : NaN;
-      if (Number.isNaN(next)) {
+      if (!Number.isFinite(next) || next < 0 || next > 1) {
         return acc;
       }
       return (acc ?? 0) + next;
@@ -99,16 +97,18 @@ function normalizeTimeReport(report: TimeReport): {
     regularDate,
     readString(record, ['workDate', 'day', 'workedOn', 'reportedAt', 'startsAt', 'date', 'term'])
   );
-  const hours = firstDefined(
-    report.hours,
-    regularHours,
-    readNumber(record, ['duration', 'workedHours', 'quantity', 'time', 'nbHours', 'numberOfHours'])
-  );
+  const hours = firstDefined(report.hours,
+    readNumber(record, ['workedHours', 'nbHours', 'numberOfHours']));
+  const term = report.term ?? dateRaw?.slice(0, 7) ?? null;
 
   return {
     id: report.id,
     date: formatDate(dateRaw),
     hours: hours !== undefined ? String(hours) : 'Unknown',
+    term,
+    regularDays: regularTimes.length > 0 && regularTimes.every(row =>
+      typeof row['duration'] === 'number' && Number.isFinite(row['duration']) &&
+      row['duration'] >= 0 && row['duration'] <= 1) ? regularDays ?? null : null,
     resourceId: String(
       firstDefined(
         report.resourceId,
@@ -140,8 +140,7 @@ function hasMissingKeyMetrics(report: TimeReport): boolean {
   const normalized = normalizeTimeReport(report);
   return (
     normalized.date === 'Unknown' ||
-    normalized.hours === 'Unknown' ||
-    normalized.projectId === 'Unknown'
+    (normalized.hours === 'Unknown' && normalized.regularDays === null)
   );
 }
 
@@ -189,7 +188,7 @@ function formatTimeReportList(result: SearchResponse<TimeReport>): string {
     const normalized = normalizeTimeReport(report);
     return `  • ID: ${report.id}
     Date: ${normalized.date}
-    Hours: ${normalized.hours}
+    ${normalized.regularDays === null ? `Hours: ${normalized.hours}` : `Regular days: ${normalized.regularDays}`}
     Resource ID: ${normalized.resourceId}
     Project ID: ${normalized.projectId}
     Status: ${normalized.status}
@@ -220,7 +219,7 @@ function formatTimeReport(report: TimeReport): string {
     `Time Report Details:\n` +
     `  ID: ${report.id}\n` +
     `  Date: ${normalized.date}\n` +
-    `  Hours: ${normalized.hours}\n` +
+    `  ${normalized.regularDays === null ? `Hours: ${normalized.hours}` : `Regular days: ${normalized.regularDays}`}\n` +
     `  Resource ID: ${normalized.resourceId}\n` +
     `  Project ID: ${normalized.projectId}\n` +
     `  Status: ${normalized.status}\n` +
@@ -234,7 +233,7 @@ export function registerTimeReportTools(server: McpServer, client: BoondAPIClien
   server.registerTool(
     'boond_timereports_search',
     {
-      description: 'Search time reports by resource, date range, or status',
+      description: 'Search monthly timesheets by resource or supported validation status. Regular time is reported in days when Boond returns regularTimes.',
       annotations: READ_TOOL_ANNOTATIONS,
       inputSchema: searchTimeReportsSchema.shape,
     },
@@ -242,12 +241,12 @@ export function registerTimeReportTools(server: McpServer, client: BoondAPIClien
       try {
         const validated = searchTimeReportsSchema.parse(params);
         const result = await client.searchTimeReports(validated);
-        result.data = await enrichTimeReportsWithDetails(client, result.data);
-        result.data = result.data.slice(0, validated.limit);
+        result.data = await enrichTimeReportsWithDetails(client, result.data.slice(0, validated.limit));
         const text = formatTimeReportList(result);
 
         return {
           content: [{ type: 'text', text }],
+          structuredContent: { reports: result.data.map(normalizeTimeReport), pagination: result.pagination },
         };
       } catch (error) {
         return handleSearchError(error, 'time reports');

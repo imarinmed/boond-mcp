@@ -215,6 +215,14 @@ export const actionIdSchema = z.object({
 
 const boondRecordId = z.string().regex(/^\d+$/).describe('Boond numeric record ID as a string');
 
+export const bankingTransactionsSchema = searchParamsSchema.extend({
+  accountId: boondRecordId,
+});
+
+export const absenceBalanceSchema = z.strictObject({
+  resourceId: boondRecordId,
+});
+
 export const searchInvoicesSchema = z.strictObject({
   query: z.string().trim().min(1).optional().describe('Invoice reference or other Boond invoice keywords'),
   page: z.number().int().min(1).default(1),
@@ -704,6 +712,7 @@ export type UpdateResource = z.infer<typeof updateResourceSchema>;
 // ============================================================================
 
 export const resourceSearchSchema = searchParamsSchema.extend({
+  agencyId: boondRecordId.optional().describe('Boond agency ID; returned resources must have this agency assignment'),
   proximity: z.object({
     location: z.string().trim().min(1).max(120),
     radiusKm: z.number().int().min(5).max(200),

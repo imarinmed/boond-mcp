@@ -82,8 +82,9 @@ unnecessary detail calls.
 
 Boond exposes contract salary via resource administrative data. Leave
 `BOOND_MCP_COMPENSATION_KEY` unset unless an authorized payroll integration
-needs it. A dedicated secret of at least 32 characters opens only the
-read-only compensation tool over Streamable HTTP. Regular issued keys
+needs it or an authorized HR integration needs individual leave balances. A
+dedicated secret of at least 32 characters opens only the read-only
+compensation and leave balance tools over Streamable HTTP. Regular issued keys
 retain their existing catalog. Its response is limited to linked contract
 IDs, dates and provider-reported monthly salary. It never extrapolates an
 annual amount or exports unrelated administrative attributes.

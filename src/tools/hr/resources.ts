@@ -121,7 +121,7 @@ export function registerResourceTools(server: McpServer, client: BoondAPIClient)
   server.registerTool(
     'boond_resources_search',
     {
-      description: 'Use geographic proximity for a location-radius search, or search resources by name, email, or other criteria',
+      description: 'Search resources by verified agency assignment, geographic proximity, or keywords such as name or email',
       inputSchema: resourceSearchSchema.shape,
       annotations: READ_TOOL_ANNOTATIONS,
     },
@@ -133,6 +133,10 @@ export function registerResourceTools(server: McpServer, client: BoondAPIClient)
 
         return {
           content: [{ type: 'text', text }],
+          structuredContent: { resources: result.data.map(resource => ({
+            id: resource.id, firstName: resource.firstName, lastName: resource.lastName,
+            agencyId: resource.agencyId, city: resource.city, status: resource.status,
+          })), pagination: result.pagination },
         };
       } catch (error) {
         return handleSearchError(error, 'resources');
