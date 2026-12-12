@@ -5,7 +5,7 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { BoondAPIClient } from '../../api/client.js';
 import {
-  searchParamsSchema,
+  resourceSearchSchema,
   createResourceSchema,
   resourceIdSchema,
   updateResourceWithIdSchema,
@@ -79,6 +79,8 @@ function formatResourceList(result: SearchResponse<Resource>): string {
     if (resource.phone) lines.push(`   Phone: ${resource.phone}`);
     lines.push(`   Status: ${pickStatus(resource)}`);
     if (resource.department) lines.push(`   Department: ${resource.department}`);
+    if (resource.city) lines.push(`   City: ${resource.city}`);
+    if (resource.agencyId) lines.push(`   Agency ID: ${resource.agencyId}`);
     if (resource.skills && resource.skills.length > 0)
       lines.push(`   Skills: ${resource.skills.join(', ')}`);
     if (resource.hourlyRate) lines.push(`   Hourly Rate: $${resource.hourlyRate}`);
@@ -101,6 +103,8 @@ function formatResource(resource: Resource): string {
   if (resource.phone) lines.push(`Phone: ${resource.phone}`);
   lines.push(`Status: ${pickStatus(resource)}`);
   if (resource.department) lines.push(`Department: ${resource.department}`);
+  if (resource.city) lines.push(`City: ${resource.city}`);
+  if (resource.agencyId) lines.push(`Agency ID: ${resource.agencyId}`);
   if (resource.skills && resource.skills.length > 0)
     lines.push(`Skills: ${resource.skills.join(', ')}`);
   if (resource.hourlyRate) lines.push(`Hourly Rate: $${resource.hourlyRate}`);
@@ -117,13 +121,13 @@ export function registerResourceTools(server: McpServer, client: BoondAPIClient)
   server.registerTool(
     'boond_resources_search',
     {
-      description: 'Search resources by name, email, or other criteria',
-      inputSchema: searchParamsSchema.shape,
+      description: 'Use geographic proximity for a location-radius search, or search resources by name, email, or other criteria',
+      inputSchema: resourceSearchSchema.shape,
       annotations: READ_TOOL_ANNOTATIONS,
     },
     async params => {
       try {
-        const validated = searchParamsSchema.parse(params);
+        const validated = resourceSearchSchema.parse(params);
         const result = await client.searchResources(validated);
         const text = formatResourceList(result);
 

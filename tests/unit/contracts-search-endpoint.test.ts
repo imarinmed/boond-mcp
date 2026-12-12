@@ -43,7 +43,7 @@ describe('contracts endpoint behavior', () => {
     const firstCallUrl = String(fetchMock.mock.calls[0]?.[0]);
     const firstCallOptions = fetchMock.mock.calls[0]?.[1] as { method?: string };
 
-    expect(firstCallUrl).toContain('/apps/contracts/contracts?page=2&limit=100');
+    expect(firstCallUrl).toContain('/apps/contracts/contracts?page=2&maxResults=100');
     expect(firstCallUrl).not.toContain('query=');
     expect(firstCallOptions.method).toBe('GET');
   });

@@ -2,6 +2,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { BoondAPIClient } from '../../api/client.js';
 import {
   searchParamsSchema,
+  documentViewerSchema,
   documentIdSchema,
   updateDocumentWithIdSchema,
 } from '../../types/schemas.js';
@@ -110,6 +111,32 @@ export function registerDocumentTools(server: McpServer, client: BoondAPIClient)
         };
       } catch (error) {
         return handleSearchError(error, 'documents');
+      }
+    }
+  );
+
+  server.registerTool(
+    'boond_documents_viewer_get',
+    {
+      description: 'Read document metadata in one request for known Boond document IDs. Requires the Boond viewer app.',
+      annotations: READ_TOOL_ANNOTATIONS,
+      inputSchema: documentViewerSchema.shape,
+    },
+    async ({ ids }) => {
+      try {
+        const uniqueIds = [...new Set(ids)];
+        const documents = await client.getDocumentsByIds(uniqueIds);
+        const returned = new Set(documents.map(document => document.id));
+        const missingIds = uniqueIds.filter(id => !returned.has(id));
+        return {
+          content: [{ type: 'text', text: [
+            ...documents.map(formatDocument),
+            ...(missingIds.length ? [`No metadata returned for IDs: ${missingIds.join(', ')}`] : []),
+          ].join('\n\n') }],
+          structuredContent: { documents: documents.map(normalizeDocument), missingIds },
+        };
+      } catch (error) {
+        return handleSearchError(error, 'documents by ID');
       }
     }
   );

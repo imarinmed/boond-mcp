@@ -1,225 +1,91 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import type { BoondAPIClient } from '../../api/client.js';
 import { z } from 'zod';
+import type { BoondAPIClient } from '../../api/client.js';
+import { classifyError } from '../../utils/error-classification.js';
 import { handleSearchError } from '../../utils/error-handling.js';
 import { READ_TOOL_ANNOTATIONS } from '../../utils/tool-registry.js';
 
+const entityTypes = ['candidates', 'companies', 'contacts', 'resources', 'projects', 'opportunities'] as const;
+
 const fullTextSearchSchema = z.object({
   query: z.string().min(1, 'Search query is required'),
-  entities: z
-    .array(
-      z.enum(['candidates', 'companies', 'contacts', 'resources', 'projects', 'opportunities'])
-    )
-    .optional(),
-  page: z.number().int().min(1).default(1),
-  limit: z.number().int().min(1).max(20).default(10),
+  entities: z.array(z.enum(entityTypes)).min(1).optional(),
+  page: z.number().int().min(1).default(1).describe('Page number within each entity type'),
+  limit: z.number().int().min(1).max(20).default(10).describe('Maximum records per entity type'),
 });
+
+type SearchItem = { id: string; name: string; details: string | undefined };
+type Entity = (typeof entityTypes)[number];
+
+function personName(record: { id: string; firstName?: string; lastName?: string }): string {
+  return [record.firstName, record.lastName].filter(Boolean).join(' ').trim() || `#${record.id}`;
+}
 
 export function registerFullTextSearchTool(server: McpServer, client: BoondAPIClient): void {
   server.registerTool(
     'boond_fulltext_search',
     {
-      description: 'Perform full-text search across multiple entity types',
+      description: 'Perform full-text search across multiple entity types and report any failed searches.',
       annotations: READ_TOOL_ANNOTATIONS,
       inputSchema: fullTextSearchSchema.shape,
     },
     async params => {
       try {
-        const validated = fullTextSearchSchema.parse(params);
-        const { query, entities, limit } = validated;
-
-        const targetEntities = entities || [
-          'candidates',
-          'companies',
-          'contacts',
-          'resources',
-          'projects',
-          'opportunities',
-        ];
-
-        const results: Array<{
-          entity: string;
-          data: Array<{ id: string; name: string; type: string; details: string }>;
-        }> = [];
-
-        if (targetEntities.includes('candidates')) {
+        const { query, entities, page, limit } = fullTextSearchSchema.parse(params);
+        const targets = [...new Set(entities ?? entityTypes)];
+        const input = { query, page, limit };
+        const searches: Record<Entity, () => Promise<SearchItem[]>> = {
+          candidates: async () => (await client.searchCandidates(input)).data.map(row => ({
+            id: row.id, name: personName(row), details: row.email,
+          })),
+          companies: async () => (await client.searchCompanies(input)).data.map(row => ({
+            id: row.id, name: row.name, details: row.type,
+          })),
+          contacts: async () => (await client.searchContacts(input)).data.map(row => ({
+            id: row.id, name: personName(row), details: row.email,
+          })),
+          resources: async () => (await client.searchResources(input)).data.map(row => ({
+            id: row.id, name: personName(row), details: row.email,
+          })),
+          projects: async () => (await client.searchProjects(input)).data.map(row => ({
+            id: row.id, name: row.name, details: row.status,
+          })),
+          opportunities: async () => (await client.searchOpportunities(input)).data.map(row => ({
+            id: row.id, name: row.name, details: row.value !== undefined ? `Value: ${row.value}` : '',
+          })),
+        };
+        const groups = [];
+        const failures = [];
+        for (const entity of targets) {
           try {
-            const candidateResults = await client.searchCandidates({
-              query,
-              page: 1,
-              limit: Math.min(limit, 5),
-            });
-            if (candidateResults.data.length > 0) {
-              results.push({
-                entity: 'Candidates',
-                data: candidateResults.data.map(c => ({
-                  id: c.id,
-                  name: `${c.firstName} ${c.lastName}`,
-                  type: 'Candidate',
-                  details: c.email,
-                })),
-              });
-            }
-          } catch {
-            // Ignore individual search errors
+            groups.push({ entity, items: (await searches[entity]()).slice(0, limit) });
+          } catch (error) {
+            failures.push({ entity, reason: classifyError(error).classification });
           }
         }
 
-        if (targetEntities.includes('companies')) {
-          try {
-            const companyResults = await client.searchCompanies({
-              query,
-              page: 1,
-              limit: Math.min(limit, 5),
-            });
-            if (companyResults.data.length > 0) {
-              results.push({
-                entity: 'Companies',
-                data: companyResults.data.map(c => ({
-                  id: c.id,
-                  name: c.name,
-                  type: 'Company',
-                  details: c.type || '',
-                })),
-              });
-            }
-          } catch {
-            // Ignore individual search errors
+        const total = groups.reduce((count, group) => count + group.items.length, 0);
+        const failed = failures.map(({ entity }) => entity).join(', ');
+        const lines = !total && !failed
+          ? [page === 1 ? `No results found for "${query}" across ${targets.join(', ')}.`
+              : `No results found on page ${page} for "${query}" across ${targets.join(', ')}.`]
+          : [`Full-Text Search Results for "${query}" (page ${page})`];
+
+        for (const { entity, items } of groups) {
+          if (!items.length) continue;
+          lines.push(`\n## ${entity} (${items.length})`);
+          for (const item of items) {
+            lines.push(`  • ${item.name || `#${item.id}`} (ID: ${item.id})`);
+            if (item.details) lines.push(`    ${item.details}`);
           }
         }
-
-        if (targetEntities.includes('contacts')) {
-          try {
-            const contactResults = await client.searchContacts({
-              query,
-              page: 1,
-              limit: Math.min(limit, 5),
-            });
-            if (contactResults.data.length > 0) {
-              results.push({
-                entity: 'Contacts',
-                data: contactResults.data.map(c => ({
-                  id: c.id,
-                  name: `${c.firstName} ${c.lastName}`,
-                  type: 'Contact',
-                  details: c.email,
-                })),
-              });
-            }
-          } catch {
-            // Ignore individual search errors
-          }
-        }
-
-        if (targetEntities.includes('resources')) {
-          try {
-            const resourceResults = await client.searchResources({
-              query,
-              page: 1,
-              limit: Math.min(limit, 5),
-            });
-            if (resourceResults.data.length > 0) {
-              results.push({
-                entity: 'Resources',
-                data: resourceResults.data.map(r => ({
-                  id: r.id,
-                  name: `${r.firstName} ${r.lastName}`,
-                  type: 'Resource',
-                  details: r.email,
-                })),
-              });
-            }
-          } catch {
-            // Ignore individual search errors
-          }
-        }
-
-        if (targetEntities.includes('projects')) {
-          try {
-            const projectResults = await client.searchProjects({
-              query,
-              page: 1,
-              limit: Math.min(limit, 5),
-            });
-            if (projectResults.data.length > 0) {
-              results.push({
-                entity: 'Projects',
-                data: projectResults.data.map(p => ({
-                  id: p.id,
-                  name: p.name,
-                  type: 'Project',
-                  details: p.status,
-                })),
-              });
-            }
-          } catch {
-            // Ignore individual search errors
-          }
-        }
-
-        if (targetEntities.includes('opportunities')) {
-          try {
-            const opportunityResults = await client.searchOpportunities({
-              query,
-              page: 1,
-              limit: Math.min(limit, 5),
-            });
-            if (opportunityResults.data.length > 0) {
-              results.push({
-                entity: 'Opportunities',
-                data: opportunityResults.data.map(o => ({
-                  id: o.id,
-                  name: o.name,
-                  type: 'Opportunity',
-                  details: o.value ? `Value: ${o.value}` : '',
-                })),
-              });
-            }
-          } catch {
-            // Ignore individual search errors
-          }
-        }
-
-        if (results.length === 0) {
-          return {
-            content: [
-              {
-                type: 'text',
-                text: `No results found for "${query}" across ${targetEntities.join(', ')}.`,
-              },
-            ],
-          };
-        }
-
-        const lines: string[] = [];
-        lines.push(`🔍 Full-Text Search Results for "${query}"`);
-        lines.push(`Searched: ${targetEntities.join(', ')}`);
-        lines.push('');
-
-        let totalResults = 0;
-        for (const result of results) {
-          lines.push(`## ${result.entity} (${result.data.length})`);
-          for (const item of result.data.slice(0, limit)) {
-            lines.push(`  • ${item.name} (${item.type})`);
-            lines.push(`    ID: ${item.id}`);
-            if (item.details) {
-              lines.push(`    ${item.details}`);
-            }
-          }
-          lines.push('');
-          totalResults += result.data.length;
-        }
-
-        lines.push(`---`);
-        lines.push(`Total results: ${totalResults}`);
+        if (total) lines.push(`\nResults on this page: ${total}`);
+        if (failed) lines.push(`Search failed for ${failed}.`);
 
         return {
-          content: [
-            {
-              type: 'text',
-              text: lines.join('\n'),
-            },
-          ],
+          ...(groups.length === 0 ? { isError: true } : {}),
+          content: [{ type: 'text', text: lines.join('\n') }],
+          structuredContent: { page, groups, failures },
         };
       } catch (error) {
         return handleSearchError(error, 'full-text search');

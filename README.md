@@ -689,6 +689,16 @@ bunx tsc --noEmit
 echo '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | BOOND_API_TOKEN=test bun run src/index.ts 2>/dev/null | jq '.result.tools | length'
 ```
 
+### InnoIT response checks
+
+Run `npm run test:responses` after installing the locked dependencies. It builds the server and checks its Streamable HTTP endpoint with synthetic Boond responses and an InnoOps-style test key. The suite asserts field values, pagination, action counts, invoice totals and billing indicators. It also checks empty results, partial search failures, denied access, malformed data and rejected credentials.
+
+To check the hosted service, set `BOOND_MCP_API_KEY` in your environment to a current InnoIT-issued key and run `npm run test:responses:hosted`. It defaults to the InnoIT Render endpoint. Set `BOOND_MCP_ENDPOINT` to check a different deployment. The hosted check calls a fixed list of read-only tools and prints statuses without credentials or record contents. Action counts and billing cover the last completed calendar month in Europe/Madrid.
+
+For a known-positive full-text check, also set `BOOND_MCP_KNOWN_RESOURCE_QUERY` and `BOOND_MCP_KNOWN_RESOURCE_ID` to a search term and the ID of a resource it should return. The hosted check exits with 0 when all checks pass, 1 on a failed check, and 2 when configuration is missing or a search or billing check returns no usable records.
+
+Run `npm run test:responses:hosted -- --business` to also check whether contract search honors its page size and whether Madrid keyword matches carry an office and annual salary in their profiles. The Madrid check fails until the MCP can verify the full office roster. Its report contains counts only.
+
 ## Project Structure
 
 ```

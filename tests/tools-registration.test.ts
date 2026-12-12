@@ -669,11 +669,11 @@ describe('7. Documents Domain - Tool Registrations', () => {
     mockClient = new BoondAPIClient('test-token');
   });
 
-  it('should register 4 document tools', () => {
+  it('should register 5 document tools', () => {
     registerDocumentTools(mockServer as any, mockClient);
 
     const calls = mockServer.registerTool.mock.calls;
-    expect(calls.length).toBe(4);
+    expect(calls.length).toBe(5);
   });
 
   it('should have document tools: search, get, update, download', () => {
@@ -919,7 +919,7 @@ describe('9. Total Tool Count Verification', () => {
     mockClient = new BoondAPIClient('test-token');
   });
 
-  it('should register 128 tools across the explicitly exercised registration helpers', () => {
+  it('should register 129 tools across the explicitly exercised registration helpers', () => {
     registerCandidateTools(mockServer as any, mockClient);
     registerContactTools(mockServer as any, mockClient);
     registerResourceTools(mockServer as any, mockClient);
@@ -966,7 +966,7 @@ describe('9. Total Tool Count Verification', () => {
     registerAdvancedSearchTool(mockServer as any, mockClient);
 
     const totalCalls = mockServer.registerTool.mock.calls.length;
-    expect(totalCalls).toBe(128);
+    expect(totalCalls).toBe(129);
   });
 
   it('should verify all tools have descriptions', () => {

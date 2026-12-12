@@ -36,7 +36,7 @@ function formatProjectList(result: SearchResponse<Project>): string {
     const lines: string[] = [];
     lines.push(`📋 ${project.name} (ID: ${project.id})`);
     lines.push(`   Status: ${pickProjectStatus(project)}`);
-    lines.push(`   Company ID: ${project.companyId}`);
+    if (project.companyId) lines.push(`   Company ID: ${project.companyId}`);
     if (project.startDate) lines.push(`   Start: ${project.startDate}`);
     if (project.endDate) lines.push(`   End: ${project.endDate}`);
     if (project.description) lines.push(`   Description: ${project.description}`);
@@ -54,7 +54,7 @@ function formatProject(project: Project): string {
   lines.push(`📋 Project: ${project.name}`);
   lines.push(`ID: ${project.id}`);
   lines.push(`Status: ${pickProjectStatus(project)}`);
-  lines.push(`Company ID: ${project.companyId}`);
+  if (project.companyId) lines.push(`Company ID: ${project.companyId}`);
   if (project.startDate) lines.push(`Start Date: ${project.startDate}`);
   if (project.endDate) lines.push(`End Date: ${project.endDate}`);
   if (project.description) lines.push(`Description: ${project.description}`);

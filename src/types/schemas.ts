@@ -703,11 +703,27 @@ export type UpdateResource = z.infer<typeof updateResourceSchema>;
 // HR DOMAIN - CONTRACTS
 // ============================================================================
 
+export const resourceSearchSchema = searchParamsSchema.extend({
+  proximity: z.object({
+    location: z.string().trim().min(1).max(120),
+    radiusKm: z.number().int().min(5).max(200),
+  }).optional().describe('Geographic proximity to an address, distinct from an assigned office'),
+});
+
 export const contractIdSchema = z.object({
   id: z.string().min(1, 'Contract ID is required'),
 });
 
+export const resourceCompensationSchema = z.object({
+  resourceId: z.string().regex(/^[1-9]\d*$/).describe('Verified Boond resource ID'),
+});
+
+export const documentViewerSchema = z.object({
+  ids: z.array(z.string().regex(/^[1-9]\d*$/)).min(1).max(25),
+});
+
 export const contractSearchParamsSchema = z.object({
+  resourceId: z.string().regex(/^[1-9]\d*$/).optional().describe('Limit results to a verified resource ID'),
   page: z.number().int().min(1).default(1),
   limit: z.number().int().min(1).max(100).default(20),
 });

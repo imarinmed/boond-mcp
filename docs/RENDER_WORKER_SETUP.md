@@ -60,3 +60,32 @@ Once you provide the new service ID (format: `srv-xxxxxxxxxxxxxxxxxxxxx`), I wil
 - No code changes required - Dockerfile already configured correctly
 - Background Worker is the appropriate service type for MCP stdio servers
 - Free plan includes 750 hours/month of background worker runtime
+
+## Upstream Boond call budget
+
+Set `BOOND_API_MONTHLY_LIMIT` and `BOOND_API_BUDGET_DIR` together to enforce a
+UTC calendar-month cap on real upstream attempts. Set the directory on
+persistent storage dedicated to this Boond account and shared by every
+process using this cap. The ledger contains numbered reservation files and
+survives process restarts. A fresh ledger tracks requests from activation,
+so allow for calls already consumed and for direct consumers of the same
+Boond account. Use a single deployed instance if the storage is local to
+one instance.
+
+`boond_api_usage_get` reads the ledger plus process-local cache and coalescing
+counters without calling Boond. Reused dictionary data, health checks and
+identical supported report queries use bounded in-memory caching. Set
+`BOOND_API_CACHE_READS=false` to diagnose stale reads. Failed provider requests
+count as attempts and remain visible to the caller. Use native date and
+resource filters and pass known document IDs together to avoid polling and
+unnecessary detail calls.
+
+Boond exposes contract salary via resource administrative data. Leave
+`BOOND_MCP_COMPENSATION_KEY` unset unless an authorized payroll integration
+needs it. A dedicated secret of at least 32 characters opens only the
+read-only compensation tool over Streamable HTTP. Regular issued keys
+retain their existing catalog. Its response is limited to linked contract
+IDs, dates and provider-reported monthly salary. It never extrapolates an
+annual amount or exports unrelated administrative attributes.
+
+[Boond API documentation](https://doc.boondmanager.com/api-externe/)
