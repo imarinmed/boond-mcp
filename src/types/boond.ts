@@ -56,6 +56,7 @@ export interface Project {
  * TimeReport resource
  */
 export interface TimeReport {
+  term?: string;
   id: string;
   resourceId: string;
   date: string;
@@ -165,6 +166,9 @@ export interface Opportunity {
   contactId?: string;
   status: "lead" | "qualified" | "proposal" | "negotiation" | "won" | "lost";
   value?: number;
+  currency?: string | number;
+  turnoverEstimatedExcludingTax?: number;
+  currencyId?: number;
   probability?: number;
   expectedCloseDate?: string;
   description?: string;
@@ -258,10 +262,12 @@ export interface Order {
  */
 export interface BankingAccount {
   id: string;
-  name: string;
-  bankName: string;
-  accountNumber: string;
-  balance: number;
+  name?: string;
+  bankName?: string;
+  accountNumber?: string;
+  balance?: number;
+  amount?: string;
+  balanceDate?: string;
   currency?: string;
   createdAt?: string;
   updatedAt?: string;
@@ -272,9 +278,12 @@ export interface BankingAccount {
  */
 export interface BankingTransaction {
   id: string;
-  accountId: string;
+  accountId?: string;
   amount: number;
-  type: "debit" | "credit";
+  currency?: number | string;
+  state?: number | string;
+  totalAmountToReconcile?: number;
+  type?: "debit" | "credit";
   date: string;
   description: string;
   reference?: string;

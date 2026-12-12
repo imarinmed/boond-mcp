@@ -2,6 +2,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { BoondAPIClient } from '../../api/client.js';
 import {
   searchAbsencesSchema,
+  absenceBalanceSchema,
   createAbsenceSchema,
   absenceIdSchema,
   updateAbsenceWithIdSchema,
@@ -284,5 +285,29 @@ export function registerAbsenceTools(server: McpServer, client: BoondAPIClient):
         return handleToolError(error, 'updating', 'Absence');
       }
     }
+  );
+}
+
+export function registerAbsenceBalanceTool(server: McpServer, client: BoondAPIClient): void {
+  server.registerTool(
+    'boond_absence_balances_get',
+    {
+      description: 'Read an authorized resource’s absence accounts. Reports provider balances after used leave and after requests separately, by account period.',
+      annotations: READ_TOOL_ANNOTATIONS,
+      inputSchema: absenceBalanceSchema.shape,
+    },
+    async ({ resourceId }) => {
+      try {
+        const balances = await client.getAbsenceBalances(resourceId);
+        return {
+          structuredContent: { resourceId, balances },
+          content: [{ type: 'text', text: balances.map(balance =>
+            `${balance.type ?? 'Account ' + balance.id} · ${balance.year ?? 'year unavailable'} ${balance.period ?? ''} · after used leave ${balance.remainingAfterUsed ?? 'unavailable'} · after requests ${balance.remainingAfterAsked ?? 'unavailable'}`
+          ).join('\n') || 'No absence accounts returned.' }],
+        };
+      } catch (error) {
+        return handleToolError(error, 'retrieving', 'Absence balances');
+      }
+    },
   );
 }

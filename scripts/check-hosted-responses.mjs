@@ -1,3 +1,4 @@
+import { createManagementReader, managementQuestions, reportingPeriods } from './management-questions.mjs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
@@ -38,6 +39,7 @@ const explicitEmpty = /^No (candidates|resources|companies|projects|agencies|doc
 const page = { page: 1, limit: 1 };
 
 const businessChecks = process.argv.includes('--business');
+const managementChecks = process.argv.includes('--management');
 const contractIdPattern = /^\s*📋 Contract ID: (\S+)/gm;
 const resourceIdPattern = /\(ID: (\S+)\)/g;
 const salaryPattern = /^(?:Gross annual salary|Annual base salary|Annual salary):[ \t]*(?:[€$£][ \t]*)?\d/im;
@@ -143,7 +145,53 @@ try {
   } while (cursor);
   report(stage, pass);
 
-  for (const [name, args, check] of checks) {
+  if (managementChecks) {
+    const ids = value => {
+      const trimmed = value?.trim();
+      if (trimmed && !/^[1-9]\d*$/.test(trimmed)) throw new Error('Invalid management fixture ID');
+      return trimmed;
+    };
+    const documents = [...new Set((process.env.BOOND_MCP_DOCUMENT_IDS ?? '').split(',').map(ids).filter(Boolean))];
+    if (documents.length > 25) throw new Error('Invalid document fixture count');
+    const limit = Number(process.env.BOOND_MCP_MAX_TOOL_CALLS ?? 14);
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 25) throw new Error('Invalid management tool-call limit');
+    let calls = 0;
+    const reader = createManagementReader(async (name, args) => {
+      const tool = catalog.get(name);
+      if (tool?.annotations?.readOnlyHint !== true || tool.annotations?.destructiveHint === true)
+        return { status: 'BLOCKED', detail: 'Read tool absent from this deployment or credential' };
+      if (calls >= limit) return { status: 'BLOCKED', detail: 'Management tool-call ceiling reached' };
+      calls++;
+      try {
+        return { result: await client.callTool({ name, arguments: args }, undefined, { timeout }) };
+      } catch {
+        return { status: 'FAIL', detail: 'MCP request or response protocol' };
+      }
+    });
+    const period = reportingPeriods();
+    console.log(`Management period ${period.latest.startDate} through ${period.latest.endDate}`);
+    const statusCounts = new Map();
+    const requested = process.argv.find(arg => arg.startsWith('--questions='))?.split('=')[1];
+    const selected = requested === undefined ? null : new Set(requested.split(',').map(Number));
+    if (selected && [...selected].some(id => !Number.isSafeInteger(id) || id < 1 || id > 20))
+      throw new Error('Invalid management question selection');
+    const questions = managementQuestions(reader, period, {
+      agency: ids(process.env.BOOND_MCP_AGENCY_ID), madridAgency: ids(process.env.BOOND_MCP_MADRID_AGENCY_ID),
+      account: ids(process.env.BOOND_MCP_BANK_ACCOUNT_ID), invoice: ids(process.env.BOOND_MCP_INVOICE_ID),
+      manager: ids(process.env.BOOND_MCP_MANAGER_ID), leaveResource: ids(process.env.BOOND_MCP_LEAVE_RESOURCE_ID),
+      payrollResource: ids(process.env.BOOND_MCP_PAYROLL_RESOURCE_ID), documents,
+    });
+    for (const question of questions.filter(question => !selected || selected.has(question.id))) {
+      const { status, detail } = await question.run();
+      statusCounts.set(status, (statusCounts.get(status) ?? 0) + 1);
+      console.log(`${question.id}. ${question.role} — ${question.question}  ${status} (${detail})`);
+    }
+    console.log(`Management tool calls: ${calls}/${limit}. ${[...statusCounts].map(([status, total]) => `${status} ${total}`).join(', ')}.`);
+    failed += statusCounts.get('FAIL') ?? 0;
+    for (const status of ['GAP', 'EMPTY', 'BLOCKED']) inconclusive += statusCounts.get(status) ?? 0;
+  }
+  for (const [name, args, check] of managementChecks ? [] : checks) {
+
     const tool = catalog.get(name);
     if (!tool || tool.annotations?.readOnlyHint !== true || tool.annotations?.destructiveHint === true) {
       report(name, 'FAIL (missing tool or read-only annotation)');
@@ -157,7 +205,7 @@ try {
       report(name, 'FAIL (MCP request or response protocol)');
     }
   }
-  if (businessChecks) {
+  if (businessChecks && !managementChecks) {
     const readOnly = name => catalog.get(name)?.annotations?.readOnlyHint === true &&
       catalog.get(name)?.annotations?.destructiveHint !== true;
     const search = 'boond_resources_search';

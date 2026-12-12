@@ -55,6 +55,31 @@ function respondToReadFixture(requestUrl: string, response: ServerResponse) {
   if (pathname === '/documents/viewer') {
     return send({ data: [fixtureRows['/documents']] });
   }
+  if (pathname === '/resources' && searchParams.has('perimeterAgencies[]')) return send({
+    meta: { totals: { rows: 1 } }, data: [{ ...fixtureRows['/resources'],
+      relationships: { agency: { data: { id: '44', type: 'agency' } } } }],
+  });
+  if (pathname === '/banking-accounts') return send({ data: [
+    { id: '90', attributes: { amount: '12345', currency: 'Operating account', accountNumber: 'private-test-number' } },
+    { id: '91', attributes: { name: 'Euro account', currency: 'EUR', balance: 0, balanceDate: '2026-04-30' } },
+  ] });
+  if (pathname === '/banking-transactions') return send({
+    meta: { totals: { rows: 1 } }, data: [{
+      id: '92', attributes: { date: '2026-04-30T12:00:00+0200', amount: 125, currency: 0, totalAmountToReconcile: 0 },
+      relationships: { account: { data: { id: '91', type: 'bankingaccount' } } },
+    }],
+  });
+  if (pathname === '/resources/42/absences-accounts') return send({ data: [{
+    id: '93', attributes: { year: 2026, period: 'JanuaryToDecember',
+      workUnitType: { name: 'Holiday' }, amountAcquired: 22, amountAcquiredUsed: 20,
+      deltaAcquiredUsed: 2, deltaAcquiredAsked: 0, isQuotaExists: true, comments: 'private-fixture' },
+  }] });
+  if (pathname === '/times-reports' && searchParams.get('startMonth') === '2026-04') return send({
+    meta: { totals: { rows: 1 } }, data: [{ id: '67', attributes: { term: '2026-04' } }],
+  });
+  if (pathname === '/times-reports/67') return send({ data: { id: '67',
+    attributes: { term: '2026-04', regularTimes: [{ startDate: '2026-04-10', duration: .5 }, { duration: .25 }] },
+  } });
   if (pathname === '/application/dictionary') return send({ data: { setting: dictionary } });
   if (pathname === '/application/settings') return send({ data: { setting: { timezone: 'UTC' } } });
   if (pathname === '/reporting-synthesis') {
@@ -226,8 +251,7 @@ test('issued InnoOps keys open Streamable HTTP and expire or fail on tampering',
   expect((await fetch(origin + '/health/boond', { headers: { 'x-api-key': key } })).status).toBe(401);
 });
 
-async function withIssuedClient(run: (client: Client) => Promise<void>) {
-  const key = fixtureKey();
+async function withIssuedClient(run: (client: Client) => Promise<void>, key = fixtureKey()) {
   const client = new Client({ name: 'response-contract', version: '1.0.0' });
   const transport = new StreamableHTTPClientTransport(new URL(origin + '/mcp/stream'), {
     requestInit: { headers: { 'x-api-key': key } },
@@ -393,9 +417,11 @@ test('hosted checker leaves an empty dataset inconclusive while a wrong known re
 });
 
 
-test('issued keys cannot read compensation and the dedicated key exposes only the narrow compensation tool', async () => {
+test('issued keys cannot read compensation or leave balances and the dedicated key exposes only those tools', async () => {
   await withIssuedClient(async client => {
-    expect((await client.listTools()).tools.some(tool => tool.name === 'boond_resource_compensation_get')).toBe(false);
+    const tools = (await client.listTools()).tools.map(tool => tool.name);
+    expect(tools).not.toContain('boond_resource_compensation_get');
+    expect(tools).not.toContain('boond_absence_balances_get');
     const before = calls.length;
     const usage = await client.callTool({ name: 'boond_api_usage_get', arguments: {} });
     expect(usage.isError, textOf(usage)).not.toBe(true);
@@ -412,7 +438,9 @@ test('issued keys cannot read compensation and the dedicated key exposes only th
     await client.connect(new StreamableHTTPClientTransport(new URL(origin + '/mcp/stream'), {
       requestInit: { headers: { 'x-api-key': compensationKey } },
     }));
-    expect((await client.listTools()).tools.map(tool => tool.name)).toEqual(['boond_resource_compensation_get']);
+    expect((await client.listTools()).tools.map(tool => tool.name)).toEqual([
+      'boond_resource_compensation_get', 'boond_absence_balances_get',
+    ]);
     const result = await client.callTool({ name: 'boond_resource_compensation_get', arguments: { resourceId: '42' } });
     expect(result.isError).not.toBe(true);
     expect(result.structuredContent).toEqual({ resourceId: '42', contracts: [
@@ -423,4 +451,57 @@ test('issued keys cannot read compensation and the dedicated key exposes only th
   } finally {
     await client.close();
   }
+});
+
+
+test('bank reads preserve dated zero balances and reject a misleading account label', async () => {
+  await withIssuedClient(async client => {
+    const accounts = await client.callTool({ name: 'boond_banking_accounts_search', arguments: {} });
+    expect(accounts.isError).not.toBe(true);
+    expect(accounts.structuredContent).toEqual({ accounts: [
+      { id: '90', name: '12345', reportedBalance: null, currency: null, balanceAsOf: null },
+      { id: '91', name: 'Euro account', reportedBalance: 0, currency: 'EUR', balanceAsOf: '2026-04-30' },
+    ] });
+    expect(JSON.stringify(accounts)).not.toContain('private-test-number');
+    const transactions = await client.callTool({ name: 'boond_banking_transactions_search',
+      arguments: { accountId: '91', page: 1, limit: 1 } });
+    expect(transactions.structuredContent).toMatchObject({
+      transactions: [{ id: '92', accountId: '91', date: '2026-04-30T12:00:00+0200', amountToReconcile: 0 }],
+      pagination: { page: 1, limit: 1, total: 1 },
+    });
+    expect(calls.at(-1)).toContain('/banking-transactions?bankingAccounts%5B%5D=91');
+    const wrong = await client.callTool({ name: 'boond_banking_transactions_search', arguments: { accountId: '90', limit: 1 } });
+    expect(wrong.isError).toBe(true);
+  });
+});
+
+test('leave and timesheets preserve provider units, scope and zero', async () => {
+  await withIssuedClient(async client => {
+    const balances = await client.callTool({ name: 'boond_absence_balances_get', arguments: { resourceId: '42' } });
+    expect(balances.structuredContent).toMatchObject({ resourceId: '42', balances: [
+      { id: '93', type: 'Holiday', period: 'JanuaryToDecember', remainingAfterUsed: 2, remainingAfterAsked: 0, quotaExists: true },
+    ] });
+    expect(JSON.stringify(balances)).not.toContain('private-fixture');
+  }, compensationKey);
+  await withIssuedClient(async client => {
+    const result = await client.callTool({ name: 'boond_timereports_search', arguments: {
+      startMonth: '2026-04', endMonth: '2026-04', limit: 1,
+    } });
+    expect(result.structuredContent).toMatchObject({ reports: [{ term: '2026-04', regularDays: .75 }] });
+    expect(textOf(result)).toContain('Regular days: 0.75');
+    expect(textOf(result)).not.toContain('Hours: 0.75');
+  });
+});
+
+
+test('a Madrid agency query only returns a complete page with explicit matching agency relationships', async () => {
+  await withIssuedClient(async client => {
+    const roster = await client.callTool({ name: 'boond_resources_search', arguments: { agencyId: '44', limit: 1 } });
+    expect(roster.structuredContent).toMatchObject({
+      resources: [{ id: '42', agencyId: '44' }], pagination: { page: 1, limit: 1, total: 1 },
+    });
+    const wrong = await client.callTool({ name: 'boond_resources_search', arguments: { agencyId: '45', limit: 1 } });
+    expect(wrong.isError).toBe(true);
+    expect(textOf(wrong)).toContain('did not confirm the requested resource agency');
+  });
 });

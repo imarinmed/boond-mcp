@@ -699,6 +699,8 @@ For a known-positive full-text check, also set `BOOND_MCP_KNOWN_RESOURCE_QUERY` 
 
 Run `npm run test:responses:hosted -- --business` to also check whether contract search honors its page size and whether Madrid keyword matches carry an office and annual salary in their profiles. The Madrid check fails until the MCP can verify the full office roster. Its report contains counts only.
 
+Run the [20 management questions](docs/management-questions.md) with `npm run test:responses:hosted -- --management`.
+
 ## Project Structure
 
 ```

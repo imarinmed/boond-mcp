@@ -17,6 +17,7 @@ import { collectBoondAuditTools, createBoondAuditSink, type BoondAuditTools } fr
 import { BoondAPIClient } from './api/client.js';
 import { budgetConfig } from './api/request-budget.js';
 import { resourceCompensationSchema } from './types/schemas.js';
+import { registerAbsenceBalanceTool } from './tools/time/absences.js';
 import { handleToolError } from './utils/error-handling.js';
 import { applyInputSanitizationToServer } from './utils/input-sanitization.js';
 import { applyRateLimitingToServer, createRateLimiterFromEnv } from './utils/rate-limiter.js';
@@ -148,6 +149,7 @@ async function main(): Promise<void> {
             return handleToolError(error, 'reading', 'Resource compensation');
           }
         });
+        registerAbsenceBalanceTool(server, apiClient);
         return server;
       }
       // Register all tools

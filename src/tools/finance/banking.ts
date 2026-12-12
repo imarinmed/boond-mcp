@@ -1,97 +1,45 @@
-/**
- * Banking tools registration
- */
-
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { BoondAPIClient } from '../../api/client.js';
-import { searchParamsSchema, bankingAccountIdSchema } from '../../types/schemas.js';
-import { z } from 'zod';
-import type { BankingAccount, BankingTransaction, SearchResponse } from '../../types/boond.js';
+import type { BankingAccount } from '../../types/boond.js';
+import { bankingTransactionsSchema, bankingAccountIdSchema } from '../../types/schemas.js';
 import { handleSearchError, handleToolError } from '../../utils/error-handling.js';
 import { READ_TOOL_ANNOTATIONS } from '../../utils/tool-registry.js';
 
-/**
- * Format banking account list for display
- */
-function formatBankingAccountList(result: SearchResponse<BankingAccount>): string {
-  if (result.data.length === 0) {
-    return 'No banking accounts found.';
-  }
-
-  const accounts = result.data.map(account => {
-    const lines: string[] = [];
-    lines.push(`🏦 Account #${account.id}`);
-    lines.push(`   Name: ${account.name}`);
-    if (account.bankName) lines.push(`   Bank: ${account.bankName}`);
-    if (account.accountNumber) lines.push(`   Account Number: ${account.accountNumber}`);
-    if (account.balance !== undefined) lines.push(`   Balance: ${account.balance}`);
-    if (account.currency) lines.push(`   Currency: ${account.currency}`);
-    return lines.join('\n');
-  });
-
-  const summary = `Found ${result.data.length} banking account(s)`;
-
-  return `${summary}\n\n${accounts.join('\n\n')}`;
+function accountSummary(account: BankingAccount) {
+  // The documented banking list maps the string 'amount' to the account name.
+  // Never treat it as a balance or copy the raw account payload into MCP.
+  return {
+    id: account.id,
+    name: account.name ?? (typeof account.amount === 'string' ? account.amount : null),
+    currency: account.currency && /^[A-Z]{3}$/.test(account.currency) ? account.currency : null,
+    reportedBalance: typeof account.balance === 'number' && Number.isFinite(account.balance)
+      ? account.balance : null,
+    balanceAsOf: account.balanceDate ?? null,
+  };
 }
 
-/**
- * Format single banking account details
- */
-function formatBankingAccount(account: BankingAccount): string {
-  const lines: string[] = [];
-  lines.push(`🏦 Banking Account: ${account.id}`);
-  lines.push(`Name: ${account.name}`);
-  if (account.bankName) lines.push(`Bank Name: ${account.bankName}`);
-  if (account.accountNumber) lines.push(`Account Number: ${account.accountNumber}`);
-  if (account.balance !== undefined) lines.push(`Balance: ${account.balance}`);
-  if (account.currency) lines.push(`Currency: ${account.currency}`);
-  if (account.createdAt) lines.push(`Created: ${account.createdAt}`);
-  if (account.updatedAt) lines.push(`Updated: ${account.updatedAt}`);
-
-  return lines.join('\n');
-}
-
-/**
- * Format banking transaction list for display
- */
-function formatBankingTransactionList(result: SearchResponse<BankingTransaction>): string {
-  if (result.data.length === 0) {
-    return 'No transactions found.';
-  }
-
-  const transactions = result.data.map(transaction => {
-    const lines: string[] = [];
-    lines.push(`💳 Transaction #${transaction.id}`);
-    if (transaction.date) lines.push(`   Date: ${transaction.date}`);
-    if (transaction.description) lines.push(`   Description: ${transaction.description}`);
-    if (transaction.amount !== undefined) lines.push(`   Amount: ${transaction.amount}`);
-    if (transaction.type) lines.push(`   Type: ${transaction.type}`);
-    return lines.join('\n');
-  });
-
-  const summary = `Found ${result.data.length} transaction(s) (Page ${result.pagination.page}/${Math.ceil(result.pagination.total / result.pagination.limit)} of ${result.pagination.total} total)`;
-
-  return `${summary}\n\n${transactions.join('\n\n')}`;
+function accountText(account: ReturnType<typeof accountSummary>) {
+  const basis = account.balanceAsOf ?? 'date unavailable';
+  const balance = account.reportedBalance === null ? 'unavailable'
+    : [account.reportedBalance, account.currency ?? 'currency unavailable', basis].join(' · ');
+  return `Account ${account.name ?? ''} (ID: ${account.id}) · Reported balance: ${balance}`;
 }
 
 export function registerBankingTools(server: McpServer, client: BoondAPIClient): void {
-  /**
-   * boond_banking_accounts_search - Search banking accounts
-   */
   server.registerTool(
     'boond_banking_accounts_search',
     {
-      description: 'Search banking accounts',
+      description: 'List visible banking accounts and any explicitly reported balance, currency and balance date. A bank connection does not imply a cash balance.',
       annotations: READ_TOOL_ANNOTATIONS,
-      inputSchema: z.object({}).shape,
+      inputSchema: {},
     },
     async () => {
       try {
         const result = await client.searchBankingAccounts();
-        const text = formatBankingAccountList(result);
-
+        const accounts = result.data.map(accountSummary);
         return {
-          content: [{ type: 'text', text }],
+          content: [{ type: 'text', text: accounts.map(accountText).join('\n') || 'No banking accounts found.' }],
+          structuredContent: { accounts },
         };
       } catch (error) {
         return handleSearchError(error, 'banking accounts');
@@ -99,73 +47,43 @@ export function registerBankingTools(server: McpServer, client: BoondAPIClient):
     }
   );
 
-  /**
-   * boond_banking_accounts_get - Get banking account by ID
-   */
   server.registerTool(
     'boond_banking_accounts_get',
     {
-      description: 'Get a banking account by ID',
+      description: 'Get a visible bank account by ID with any explicitly reported balance, currency and balance date.',
       annotations: READ_TOOL_ANNOTATIONS,
       inputSchema: bankingAccountIdSchema.shape,
     },
-    async params => {
+    async ({ id }) => {
       try {
-        const validated = bankingAccountIdSchema.parse(params);
-        const account = await client.getBankingAccount(validated.id);
-        const text = formatBankingAccount(account);
-
-        return {
-          content: [{ type: 'text', text }],
-        };
+        const account = accountSummary(await client.getBankingAccount(id));
+        return { content: [{ type: 'text', text: accountText(account) }], structuredContent: { account } };
       } catch (error) {
         return handleToolError(error, 'retrieving', 'Banking account');
       }
     }
   );
 
-  /**
-   * boond_banking_transactions_search - Search banking transactions
-   */
   server.registerTool(
     'boond_banking_transactions_search',
     {
-      description: 'Search banking transactions for a specific account',
+      description: 'Get recent transactions and provider reconciliation amounts for one visible account. Reports a page and never infers cash balances.',
       annotations: READ_TOOL_ANNOTATIONS,
-      inputSchema: z.object({
-        accountId: z.string().min(1, 'Banking account ID is required'),
-        ...searchParamsSchema.partial().shape,
-      }).shape,
+      inputSchema: bankingTransactionsSchema.shape,
     },
-    async params => {
+    async ({ accountId, ...filters }) => {
       try {
-        const { accountId, ...searchParams } = params as {
-          accountId: string;
-          [key: string]: unknown;
-        };
-
-        if (!accountId) {
-          return {
-            content: [
-              {
-                type: 'text',
-                text: `Error: Banking account ID is required`,
-              },
-            ],
-            isError: true,
-          };
-        }
-
-        const validated = searchParamsSchema.partial().parse(searchParams);
-        const result = await client.searchBankingTransactions(accountId, {
-          query: validated.query,
-          page: validated.page || 1,
-          limit: validated.limit || 10,
-        });
-        const text = formatBankingTransactionList(result);
-
+        const result = await client.searchBankingTransactions(accountId, filters);
+        const transactions = result.data.map(row => ({
+          id: row.id, accountId: row.accountId, amount: row.amount, currency: row.currency,
+          date: row.date, description: row.description, type: row.type, state: row.state,
+          amountToReconcile: row.totalAmountToReconcile,
+        }));
         return {
-          content: [{ type: 'text', text }],
+          content: [{ type: 'text', text: transactions.map(row =>
+            `Transaction ${row.id} · ${row.date ?? 'date unavailable'} · Amount: ${row.amount ?? 'unavailable'} · To reconcile: ${row.amountToReconcile ?? 'unavailable'}`
+          ).join('\n') || 'No transactions found.' }],
+          structuredContent: { transactions, pagination: result.pagination },
         };
       } catch (error) {
         return handleSearchError(error, 'banking transactions');
