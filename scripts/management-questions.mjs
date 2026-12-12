@@ -48,11 +48,16 @@ export function failureStatus(text) {
 export function managementQuestions(reader, { latest, previous }, inputs = {}) {
   const call = (tool, args, check) => reader(tool, args, check);
   const billing = (period, check) => call('boond_billing_report', period, check);
-  const invoice = check => call('boond_invoices_search', one, async ({ data }) => {
-    if (!pagination(data?.pagination, 1) || !Array.isArray(data.invoices)) return error('Invoice page shape could not be verified');
-    const id = data.invoices[0]?.id;
-    return present(id) ? call('boond_invoices_get', { id }, check) : empty('No invoice ID for the detail check');
-  });
+  const invoice = check => {
+    const readDetail = id => call('boond_invoices_get', { id }, evidence =>
+      evidence.data?.invoice?.id === id ? check(evidence) : gap('Invoice detail returned a different or missing ID'));
+    if (inputs.invoice) return readDetail(inputs.invoice);
+    return call('boond_invoices_search', one, async ({ data }) => {
+      if (!pagination(data?.pagination, 1) || !Array.isArray(data.invoices)) return error('Invoice page shape could not be verified');
+      const id = data.invoices[0]?.id;
+      return present(id) ? readDetail(id) : empty('No invoice ID for the detail check');
+    });
+  };
   const accounts = check => call('boond_banking_accounts_search', {}, check);
   const requireId = (id, label, check) => id ? check(id) : blocked('Supply a known ' + label + ' ID');
   const pagedRecord = (tool, args, label, pattern) => call(tool, args, ({ text }) => {
@@ -114,7 +119,7 @@ export function managementQuestions(reader, { latest, previous }, inputs = {}) {
             ? pass('Bank account, currency and reconciliation fields verified on the sample')
             : gap('Reconciliation fields or account linkage missing');
         }))],
-    ['CFO', 'Can we confirm the amount, customer and payment dates on a recent invoice?', () =>
+    ['CFO', 'Can we confirm the amount, customer and payment dates on a selected invoice?', () =>
       invoice(({ data }) => sourcedInvoice(data) && (present(data.invoice.companyName) || present(data.invoice.billToName)) &&
         date(data.invoice.dueDate) && date(data.invoice.paidAt)
         ? pass('Customer, amount, due date and recorded payment date verified')

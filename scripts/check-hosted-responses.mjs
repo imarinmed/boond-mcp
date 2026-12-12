@@ -177,7 +177,7 @@ try {
       throw new Error('Invalid management question selection');
     const questions = managementQuestions(reader, period, {
       agency: ids(process.env.BOOND_MCP_AGENCY_ID), madridAgency: ids(process.env.BOOND_MCP_MADRID_AGENCY_ID),
-      account: ids(process.env.BOOND_MCP_BANK_ACCOUNT_ID),
+      account: ids(process.env.BOOND_MCP_BANK_ACCOUNT_ID), invoice: ids(process.env.BOOND_MCP_INVOICE_ID),
       manager: ids(process.env.BOOND_MCP_MANAGER_ID), leaveResource: ids(process.env.BOOND_MCP_LEAVE_RESOURCE_ID),
       payrollResource: ids(process.env.BOOND_MCP_PAYROLL_RESOURCE_ID), documents,
     });

@@ -70,6 +70,21 @@ describe('management question contracts', () => {
     expect(invoke.mock.calls.filter(([tool]) => tool === 'boond_actions_search')).toHaveLength(2);
   });
 
+  it('verifies a selected invoice in one call and rejects mismatched detail', async () => {
+    let returnedId = '60';
+    const invoke = vi.fn(async () => ({ result: {
+      content: [{ type: 'text', text: 'fixture' }],
+      structuredContent: { invoice: { id: returnedId, issuedAt: '2026-11-02', totalExcludingTax: 0,
+        currency: 'EUR', companyName: 'Fixture customer', dueDate: '2026-11-20', paidAt: '2026-11-18' } },
+    } }));
+    const first = managementQuestions(createManagementReader(invoke), windows, { invoice: '60' });
+    expect((await first[8]!.run()).status).toBe('PASS');
+    expect(invoke).toHaveBeenCalledExactlyOnceWith('boond_invoices_get', { id: '60' });
+    returnedId = '61';
+    const mismatch = managementQuestions(createManagementReader(invoke), windows, { invoice: '60' });
+    expect((await mismatch[8]!.run()).status).toBe('GAP');
+  });
+
   it('distinguishes partial balances, an unconfigured cap and unavailable office assignments', async () => {
     const invoke = vi.fn(async (tool: string) => ({ result: {
       content: [{ type: 'text', text: 'fixture' }],
