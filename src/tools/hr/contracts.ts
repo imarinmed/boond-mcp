@@ -116,7 +116,7 @@ export function registerContractTools(server: McpServer, client: BoondAPIClient)
   server.registerTool(
     'boond_contracts_search',
     {
-      description: 'List contracts with pagination only (page, limit)',
+      description: 'List contracts with pagination and an optional Boond resource ID',
       inputSchema: contractSearchParamsSchema.shape,
       annotations: READ_TOOL_ANNOTATIONS,
     },

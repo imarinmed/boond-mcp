@@ -11,6 +11,7 @@
  */
 
 import { createHmac } from 'crypto';
+import { RequestBudget, type RequestBudgetConfig } from './request-budget.js';
 
 import type {
   Candidate,
@@ -258,6 +259,16 @@ function applyAliases(record: Record<string, unknown>): Record<string, unknown> 
   return record;
 }
 
+function isJsonResponse(contentType: string | null): boolean {
+  const mediaType = contentType?.split(';', 1)[0]?.trim().toLowerCase();
+  return mediaType === 'application/json' || Boolean(mediaType?.endsWith('+json'));
+}
+
+function positivePageValue(value: string | null, fallback: number): number {
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
+
 function normalizeJsonApiEntity(entity: JsonApiEntity): Record<string, unknown> {
   const normalizedAttributes = normalizeKeys(entity.attributes ?? {});
   const relationshipIds = extractRelationshipIds(entity.relationships);
@@ -384,16 +395,36 @@ export class BoondAPIClient {
   private baseUrl: string;
   private authConfig: BoondAuthConfig;
   private requestTimeout: number;
+  private readonly budget?: RequestBudget;
+  private readonly reads = new Map<string, { expiresAt: number; value: unknown }>();
+  private readonly inflight = new Map<string, Promise<unknown>>();
+  private cacheGeneration = 0;
+  private upstreamAttempts = 0;
+  private cacheHits = 0;
+  private coalescedReads = 0;
+  private documentsUnavailableUntil = 0;
 
   constructor(
     authOrToken: BoondAuthConfig | string,
     baseUrl: string = process.env['BOOND_API_URL'] || 'https://ui.boondmanager.com/api',
-    requestTimeout: number = 30000
+    requestTimeout: number = 30000,
+    budget?: RequestBudgetConfig,
+    private readonly cacheReads = false
   ) {
     this.baseUrl = baseUrl;
     this.authConfig =
       typeof authOrToken === 'string' ? { type: 'x-token', apiToken: authOrToken } : authOrToken;
     this.requestTimeout = requestTimeout;
+    if (budget) this.budget = new RequestBudget(budget);
+  }
+
+  async getRequestUsage() {
+    return {
+      monthlyBudget: await this.budget?.status() ?? null,
+      upstreamAttempts: this.upstreamAttempts,
+      cacheHits: this.cacheHits,
+      coalescedReads: this.coalescedReads,
+    };
   }
 
   private static base64UrlEncode(input: string): string {
@@ -459,6 +490,64 @@ export class BoondAPIClient {
     body?: unknown,
     raw = false
   ): Promise<T> {
+    // Cache only successful reads of specific metadata and frequently reused queries.
+    const path = endpoint.split('?', 1)[0];
+    const ttl = path === '/application/dictionary' ? 6 * 60 * 60 * 1000
+      : path === '/application/current-user' ? 5 * 60 * 1000
+      : ['/actions', '/agencies', '/invoices', '/reporting-synthesis'].includes(path ?? '') ? 90_000 : 0;
+    if (method !== 'GET') {
+      this.cacheGeneration++;
+      this.reads.clear();
+      this.inflight.clear();
+      this.documentsUnavailableUntil = 0;
+      try {
+        return await this.requestUpstream(method, endpoint, body, raw);
+      } finally {
+        this.cacheGeneration++;
+        this.reads.clear();
+        this.inflight.clear();
+      }
+    }
+    if (!this.cacheReads || !ttl) {
+      return this.requestUpstream(method, endpoint, body, raw);
+    }
+    const key = `${raw}:${endpoint}`;
+    const now = Date.now();
+    const cached = this.reads.get(key);
+    if (cached && cached.expiresAt > now) {
+      this.cacheHits++;
+      return structuredClone(cached.value) as T;
+    }
+    const pending = this.inflight.get(key);
+    if (pending) {
+      this.coalescedReads++;
+      return structuredClone(await pending) as T;
+    }
+    const generation = this.cacheGeneration;
+    const load = this.requestUpstream<T>(method, endpoint, body, raw);
+    this.inflight.set(key, load);
+    try {
+      const result = await load;
+      if (generation === this.cacheGeneration) {
+        this.reads.delete(key);
+        if (this.reads.size >= 128) {
+          const oldest = this.reads.keys().next().value;
+          if (oldest !== undefined) this.reads.delete(oldest);
+        }
+        this.reads.set(key, { expiresAt: Date.now() + ttl, value: structuredClone(result) });
+      }
+      return result;
+    } finally {
+      if (this.inflight.get(key) === load) this.inflight.delete(key);
+    }
+  }
+
+  private async requestUpstream<T>(
+    method: 'GET' | 'POST' | 'PUT' | 'DELETE',
+    endpoint: string,
+    body?: unknown,
+    raw = false
+  ): Promise<T> {
     const url = `${this.baseUrl}${endpoint}`;
 
     const headers: Record<string, string> = {
@@ -482,8 +571,16 @@ export class BoondAPIClient {
         options.body = JSON.stringify(body);
       }
 
-      const response = await fetch(url, options);
-      clearTimeout(timeoutId);
+      let response: Response;
+      try {
+        if (this.budget && !await this.budget.reserve()) {
+          throw new ApiError(429, 'Boond monthly API budget is exhausted.', 'MONTHLY_BUDGET_EXHAUSTED');
+        }
+        this.upstreamAttempts++;
+        response = await fetch(url, options);
+      } finally {
+        clearTimeout(timeoutId);
+      }
 
       // Handle HTTP errors
       if (!response.ok) {
@@ -491,7 +588,7 @@ export class BoondAPIClient {
         const contentType = response.headers.get('content-type');
 
         try {
-          if (contentType?.includes('application/json')) {
+          if (isJsonResponse(contentType)) {
             errorData = await response.json();
           } else {
             errorData = await response.text();
@@ -579,7 +676,7 @@ export class BoondAPIClient {
 
       // Parse successful response
       const contentType = response.headers.get('content-type');
-      if (!contentType?.includes('application/json')) {
+      if (!isJsonResponse(contentType)) {
         throw new ApiError(
           response.status,
           'Invalid response format: expected JSON',
@@ -587,20 +684,31 @@ export class BoondAPIClient {
         );
       }
 
-      const rawData = (await response.json()) as unknown;
+      let rawData: unknown;
+      try {
+        rawData = await response.json();
+      } catch {
+        throw new ApiError(502, 'Boond returned invalid JSON.', 'INVALID_RESPONSE');
+      }
       if (raw) return rawData as T;
+
+      if (rawData && typeof rawData === 'object' && !('id' in rawData) && 'data' in rawData &&
+          (rawData.data === null || typeof rawData.data !== 'object')) {
+        throw new ApiError(502, 'Boond returned an invalid resource document.', 'INVALID_RESPONSE');
+      }
 
       // Transform JSON:API format (Boond /api/* responses) to internal SearchResponse format
       // Transform JSON:API list format: { meta: { totals: { rows } }, data: [...] }
       if (
         rawData !== null &&
         typeof rawData === 'object' &&
-        'meta' in rawData &&
+        !('id' in rawData) &&
         'data' in rawData &&
-        Array.isArray((rawData as Record<string, unknown>)['data'])
+        Array.isArray(rawData.data) &&
+        !('pagination' in rawData)
       ) {
         const jsonApi = rawData as {
-          meta: { totals?: { rows?: number }; [key: string]: unknown };
+          meta?: { totals?: { rows?: number } };
           data: Array<{
             id: string;
             type?: string;
@@ -608,14 +716,26 @@ export class BoondAPIClient {
             relationships?: unknown;
           }>;
         };
-        const rows = jsonApi.meta?.totals?.rows ?? jsonApi.data.length;
+        const query = new URL(url).searchParams;
+        const page = positivePageValue(query.get('page'), 1);
+        const limit = positivePageValue(
+          query.get('maxResults') ?? query.get('limit'), jsonApi.data.length || 25
+        );
+        const total = jsonApi.meta?.totals?.rows ?? ((page - 1) * limit + jsonApi.data.length);
+        if (!Number.isSafeInteger(total) || total < jsonApi.data.length ||
+            (jsonApi.data.length === 0 && total > (page - 1) * limit)) {
+          throw new ApiError(502, 'Boond returned inconsistent list pagination.', 'INVALID_RESPONSE');
+        }
         const transformed = {
-          data: jsonApi.data.map(item => normalizeJsonApiEntity(item)),
-          pagination: {
-            page: 1,
-            limit: jsonApi.data.length || 25,
-            total: rows,
-          },
+          data: jsonApi.data.map(item => {
+            if (!item || typeof item !== 'object' || (typeof item.id !== 'string' && typeof item.id !== 'number') || String(item.id).trim() === '') {
+              throw new ApiError(502, 'Boond returned a list record without an ID.', 'INVALID_RESPONSE');
+            }
+            return 'attributes' in item || 'relationships' in item
+              ? normalizeJsonApiEntity(item)
+              : applyAliases(normalizeKeys(item));
+          }),
+          pagination: { page, limit, total },
         };
         return transformed as T;
       }
@@ -624,6 +744,7 @@ export class BoondAPIClient {
       if (
         rawData !== null &&
         typeof rawData === 'object' &&
+        !('id' in rawData) &&
         'data' in rawData &&
         !Array.isArray((rawData as Record<string, unknown>)['data']) &&
         typeof (rawData as Record<string, unknown>)['data'] === 'object' &&
@@ -920,10 +1041,13 @@ export class BoondAPIClient {
   /**
    * Search resources
    */
-  async searchResources(params: SearchParams): Promise<SearchResponse<Resource>> {
+  async searchResources(params: SearchParams & {
+    proximity?: { location: string; radiusKm: number } | undefined;
+  }): Promise<SearchResponse<Resource>> {
     const limit = Math.min(params.limit, 100);
     const query = new URLSearchParams({
       ...(params.query && { keywords: params.query }),
+      ...(params.proximity && { location: params.proximity.location, geoDistance: String(params.proximity.radiusKm) }),
       page: String(params.page),
       maxResults: String(limit),
     });
@@ -966,7 +1090,8 @@ export class BoondAPIClient {
         if (merged['email'] || merged['email1'] || merged['status'] || merged['state']) {
           break;
         }
-      } catch {
+      } catch (error) {
+        if (shouldShortCircuitFallback(error) || getApiStatusCode(error) === 429) throw error;
         continue;
       }
     }
@@ -1005,16 +1130,44 @@ export class BoondAPIClient {
   /**
    * Search contracts
    */
-  async searchContracts(params: SearchParams): Promise<SearchResponse<Contract>> {
+  async searchContracts(params: SearchParams & { resourceId?: string | undefined }): Promise<SearchResponse<Contract>> {
+    const limit = Math.min(params.limit, 100);
     const query = new URLSearchParams({
       page: String(params.page),
-      limit: String(Math.min(params.limit, 100)),
+      maxResults: String(limit),
+      ...(params.resourceId && { keywords: 'COMP' + params.resourceId }),
     });
+    const result = await this.request<SearchResponse<Contract>>('GET', `/apps/contracts/contracts?${query}`);
+    if (result.data.length > limit || (params.resourceId &&
+        result.data.some(contract => String(contract.resourceId) !== params.resourceId))) {
+      throw new ApiError(502, 'Boond did not honor the contract scope or page size.', 'INVALID_RESPONSE');
+    }
+    return result;
+  }
 
-    return this.request<SearchResponse<Contract>>(
-      'GET',
-      `/apps/contracts/contracts?${query.toString()}`
-    );
+  async getResourceCompensation(resourceId: string) {
+    type Link = { id: string; type: string };
+    const envelope = await this.request<{
+      data?: { id?: string; relationships?: { contracts?: { data?: Link[] } } };
+      included?: Array<Link & { attributes?: Record<string, unknown> }>;
+    }>('GET', `/resources/${encodeURIComponent(resourceId)}/administrative`, undefined, true);
+    const links = envelope?.data?.relationships?.contracts?.data;
+    if (envelope?.data?.id !== resourceId || !Array.isArray(links) ||
+        links.some(link => link?.type !== 'contract' || typeof link.id !== 'string')) {
+      throw new ApiError(502, 'Boond did not confirm the requested resource contract scope.', 'INVALID_RESPONSE');
+    }
+    const included = new Map((envelope.included ?? [])
+      .filter(record => record.type === 'contract').map(record => [record.id, record.attributes]));
+    return {
+      resourceId,
+      contracts: links.map(link => {
+        const attributes = included.get(link.id);
+        const salary = attributes?.['monthlySalary'];
+        const field = (name: string) => typeof attributes?.[name] === 'string' ? attributes[name] : null;
+        return { id: link.id, startDate: field('startDate'), endDate: field('endDate'),
+          monthlySalary: typeof salary === 'number' && Number.isFinite(salary) ? salary : null };
+      }),
+    };
   }
 
   /**
@@ -1970,7 +2123,20 @@ export class BoondAPIClient {
   /**
    * Search documents
    */
+  async getDocumentsByIds(ids: readonly string[]): Promise<Document[]> {
+    const query = new URLSearchParams();
+    for (const id of ids) query.append('documents[]', id);
+    const result = await this.request<SearchResponse<Document>>('GET', `/documents/viewer?${query}`);
+    if (!Array.isArray(result.data) || result.data.some(item => !ids.includes(item.id))) {
+      throw new ApiError(502, 'Boond returned documents outside the requested IDs.', 'INVALID_RESPONSE');
+    }
+    return result.data;
+  }
+
   async searchDocuments(params: SearchParams): Promise<SearchResponse<Document>> {
+    if (this.cacheReads && Date.now() < this.documentsUnavailableUntil) {
+      throw new ApiError(404, 'Document search failed: no compatible documents search endpoint responded successfully.', 'DOCUMENT_SEARCH_UNAVAILABLE');
+    }
     const query = new URLSearchParams({
       ...(params.query && { query: params.query }),
       page: String(params.page),
@@ -2026,6 +2192,7 @@ export class BoondAPIClient {
     }
 
     if (lastError) {
+      if (this.cacheReads) this.documentsUnavailableUntil = Date.now() + 60 * 60 * 1000;
       throw new ApiError(
         getApiStatusCode(lastError) ?? 403,
         'Document search failed: no compatible documents search endpoint responded successfully (tried GET /documents, GET /documents/search, POST /documents/search, GET /documents/list, POST /documents/list).',
@@ -2239,6 +2406,10 @@ export class BoondAPIClient {
   }
 
   async getCurrentUser(): Promise<CurrentUser> {
-    return this.request<CurrentUser>('GET', '/application/current-user');
+    const user = await this.request<CurrentUser>('GET', '/application/current-user');
+    if (!user?.id) {
+      throw new ApiError(502, 'Boond returned no current-user ID.', 'INVALID_RESPONSE');
+    }
+    return user;
   }
 }

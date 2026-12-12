@@ -132,6 +132,8 @@ export interface Resource {
   phone?: string;
   status: "active" | "inactive" | "archived";
   department?: string;
+  city?: string;
+  agencyId?: string;
   skills?: string[];
   hourlyRate?: number;
   createdAt?: string;

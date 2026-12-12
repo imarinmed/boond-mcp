@@ -15,6 +15,9 @@ import { mountStreamableHttp } from './streamable-http.js';
 import { verifyInnoOpsCredential } from './innoops-credentials.js';
 import { collectBoondAuditTools, createBoondAuditSink, type BoondAuditTools } from './innoops-audit.js';
 import { BoondAPIClient } from './api/client.js';
+import { budgetConfig } from './api/request-budget.js';
+import { resourceCompensationSchema } from './types/schemas.js';
+import { handleToolError } from './utils/error-handling.js';
 import { applyInputSanitizationToServer } from './utils/input-sanitization.js';
 import { applyRateLimitingToServer, createRateLimiterFromEnv } from './utils/rate-limiter.js';
 import { applyToolRegistry, getRegisteredTools, callTool } from './utils/tool-registry.js';
@@ -87,6 +90,8 @@ async function main(): Promise<void> {
     const jwtModeEnv = process.env['BOOND_JWT_MODE'];
     const jwtMode = jwtModeEnv === 'god' ? 'god' : 'normal';
 
+    const budget = budgetConfig(process.env);
+    const cacheReads = process.env['BOOND_API_CACHE_READS'] !== 'false';
     const apiClient =
       clientToken && clientKey && userToken
         ? new BoondAPIClient({
@@ -95,9 +100,9 @@ async function main(): Promise<void> {
             clientKey,
             userToken,
             mode: jwtMode,
-          })
+          }, undefined, undefined, budget, cacheReads)
         : apiToken
-          ? new BoondAPIClient(apiToken)
+          ? new BoondAPIClient(apiToken, undefined, undefined, budget, cacheReads)
           : null;
 
     if (!apiClient) {
@@ -122,12 +127,29 @@ async function main(): Promise<void> {
       );
     }
 
-    const createServer = (legacyRegistry = false, auditTools?: BoondAuditTools) => {
+    const createServer = (legacyRegistry = false, auditTools?: BoondAuditTools, compensationAccess = false) => {
       const server = new McpServer({ name: 'boond-mcp', version: '0.1.0' });
       applyRateLimitingToServer(server, rateLimiter);
       applyInputSanitizationToServer(server);
       if (legacyRegistry) applyToolRegistry(server);
       if (auditTools) collectBoondAuditTools(server, auditTools);
+      if (compensationAccess) {
+        server.registerTool('boond_resource_compensation_get', {
+          description: 'Read contract dates and monthly salary as reported by Boond for a verified resource ID.',
+          annotations: { readOnlyHint: true, destructiveHint: false },
+          inputSchema: resourceCompensationSchema.shape,
+        }, async ({ resourceId }) => {
+          try {
+            const result = await apiClient.getResourceCompensation(resourceId);
+            const text = result.contracts.map(row =>
+              `Contract ${row.id} · ${row.startDate ?? 'start unavailable'} to ${row.endDate || 'no end date'} · Monthly salary: ${row.monthlySalary ?? 'unavailable'}`);
+            return { structuredContent: result, content: [{ type: 'text', text: text.join('\n') || 'No linked contracts.' }] };
+          } catch (error) {
+            return handleToolError(error, 'reading', 'Resource compensation');
+          }
+        });
+        return server;
+      }
       // Register all tools
       // HR Domain
       registerCandidateTools(server, apiClient);
@@ -189,6 +211,14 @@ async function main(): Promise<void> {
       registerDateRangeSearchTool(server, apiClient);
       registerAdvancedSearchTool(server, apiClient);
       registerCapabilitiesProbeTool(server, apiClient);
+      server.registerTool('boond_api_usage_get', {
+        description: 'Read actual upstream request attempts, cache savings and configured monthly usage without calling Boond.',
+        annotations: { readOnlyHint: true, destructiveHint: false },
+        inputSchema: {},
+      }, async () => {
+        const usage = await apiClient.getRequestUsage();
+        return { structuredContent: usage, content: [{ type: 'text', text: JSON.stringify(usage) }] };
+      });
       return server;
     };
 
@@ -222,8 +252,18 @@ async function main(): Promise<void> {
         .split(',')
         .map(origin => origin.trim())
         .filter(Boolean);
+      const payrollKey = process.env['BOOND_MCP_COMPENSATION_KEY'];
+      if (payrollKey && (payrollKey.length < 32 || payrollKey === mcpApiKey)) {
+        throw new Error('BOOND_MCP_COMPENSATION_KEY must be separate from the MCP service key and at least 32 characters.');
+      }
+      const payrollDigest = payrollKey && createHash('sha256').update(payrollKey).digest();
       const authorizeStream: express.RequestHandler = (req, res, next) => {
         const key = req.header('x-api-key');
+        if (key && payrollDigest && timingSafeEqual(payrollDigest, createHash('sha256').update(key).digest())) {
+          res.locals['compensationAccess'] = true;
+          next();
+          return;
+        }
         if (key && innoOpsSigningKey && verifyInnoOpsCredential(key, innoOpsSigningKey)) {
           if (audit) res.locals['innoOpsKeyDigest'] = createHash('sha256').update(key).digest('hex');
           next();
@@ -231,7 +271,7 @@ async function main(): Promise<void> {
         }
         authorize(req, res, next);
       };
-      mountStreamableHttp(app, tools => createServer(false, tools), authorize, origins, () => apiClient.getCurrentUser(), authorizeStream, audit);
+      mountStreamableHttp(app, (tools, compensationAccess) => createServer(false, tools, compensationAccess), authorize, origins, () => apiClient.getCurrentUser(), authorizeStream, audit);
 
       // Health check endpoint
       app.get('/health', (_req, res) => {

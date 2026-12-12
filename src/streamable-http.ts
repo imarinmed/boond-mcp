@@ -6,7 +6,7 @@ import { observeBoondToolCall, type BoondAuditSink, type BoondAuditTools } from 
 
 export function mountStreamableHttp(
   app: express.Express,
-  createServer: (auditTools?: BoondAuditTools) => McpServer,
+  createServer: (auditTools?: BoondAuditTools, compensationAccess?: boolean) => McpServer,
   authorize: express.RequestHandler,
   origins: readonly string[],
   checkBoond: () => Promise<unknown>,
@@ -25,7 +25,7 @@ export function mountStreamableHttp(
   app.use('/mcp/stream', checkOrigin, cors({ origin: [...origins] }), authorizeStream);
   app.all('/mcp/stream', express.json(), async (request, response) => {
     const tools: BoondAuditTools | undefined = audit ? new Map() : undefined;
-    const server = createServer(tools);
+    const server = createServer(tools, response.locals['compensationAccess'] === true);
     const transport = new StreamableHTTPServerTransport({ enableJsonResponse: true });
     if (audit && tools) {
       const digest = typeof response.locals['innoOpsKeyDigest'] === 'string'

@@ -1,4 +1,4 @@
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 
 import type { BoondAPIClient } from '../../api/client.js';
@@ -8,7 +8,7 @@ import { READ_TOOL_ANNOTATIONS } from '../../utils/tool-registry.js';
 
 function formatCurrentUser(currentUser: CurrentUser): string {
   const lines: string[] = [];
-  const fullName = `${currentUser.firstName} ${currentUser.lastName}`.trim();
+  const fullName = `${currentUser.firstName ?? ''} ${currentUser.lastName ?? ''}`.trim();
 
   lines.push(`👤 Current User: ${fullName || currentUser.login || currentUser.id}`);
   lines.push(`ID: ${currentUser.id}`);
